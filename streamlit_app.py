@@ -10,7 +10,7 @@ from pathlib import Path
 import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
-from boardroom_cloud import ASSIGNABLE_ROLES, COUNTRIES, PHOTO_LIMIT_MB, Store, engine
+from boardroom_cloud import ASSIGNABLE_ROLES, COUNTRIES, GENDERS, PHOTO_LIMIT_MB, Store, engine
 
 st.set_page_config(page_title="Boardroom Chess", page_icon="🏆", layout="centered")
 
@@ -23,6 +23,25 @@ ROLE_DESCRIPTIONS = {
     "Administrator": "Manages tournaments, pairings, rosters and event staff across the site.",
 }
 ROLE_NAMES = {"Organizer": "Registration desk", "Arbiter": "Chief arbiter"}
+
+
+def country_label(code):
+    if code not in COUNTRIES:
+        return ""
+    flag = "".join(chr(0x1F1E6 + ord(letter) - ord("A")) for letter in code)
+    return f"{flag} {COUNTRIES[code]}"
+
+
+def flag_styles():
+    # The flag-only font supplies regional indicator pairs on Windows.
+    st.html("""<style>
+      @font-face {font-family:CountryFlags; font-display:swap;
+        src:url("https://cdn.jsdelivr.net/npm/country-flag-emoji-polyfill@0.1.8/dist/TwemojiCountryFlags.woff2") format("woff2");
+        unicode-range:U+1F1E6-1F1FF;}
+      .st-key-registration_country [data-baseweb="select"] *,
+      [role="listbox"] [role="option"], [role="listbox"] [role="option"] *,
+      .st-key-profile_country p {font-family:CountryFlags,var(--st-font, sans-serif);}
+    </style>""")
 
 
 @st.cache_data(show_spinner=False)
@@ -95,7 +114,9 @@ def account(store, rehearsal):
                 st.sidebar.image(photo, width=64)
         st.sidebar.text(user.get("fullName") or user["name"])
         if user.get("country"):
-            st.sidebar.caption(COUNTRIES[user["country"]])
+            flag_styles()
+            with st.sidebar.container(key="profile_country"):
+                st.caption(country_label(user["country"]))
         st.sidebar.caption(ROLE_NAMES.get(user["siteRole"], user["siteRole"]))
         with st.sidebar.expander("Staff assignment ID"):
             st.code(user["email"])
@@ -114,11 +135,14 @@ def account(store, rehearsal):
 def account_form(store, register):
     mode = "Create account" if register else "Sign in"
     st.subheader(mode)
+    if register:
+        flag_styles()
     with st.form("signup" if register else "signin"):
         if register:
             full_name = st.text_input("Full name", max_chars=70, autocomplete="name")
-            country = st.selectbox("Country", list(COUNTRIES), format_func=COUNTRIES.get,
-                                   index=None, placeholder="Select your country")
+            country = st.selectbox("Country", list(COUNTRIES), format_func=country_label,
+                                   index=None, placeholder="Select your country", key="registration_country")
+            gender = st.radio("Gender (optional)", GENDERS, index=None, horizontal=True)
         name = st.text_input("Username", autocomplete="username")
         password = st.text_input("Password", type="password",
                                  autocomplete="new-password" if register else "current-password")
@@ -135,7 +159,7 @@ def account_form(store, register):
                 st.error("Passwords do not match. Re-enter the confirmation.")
             else:
                 try:
-                    profile = dict(full_name=full_name, country=country,
+                    profile = dict(full_name=full_name, country=country, gender=gender,
                                    photo=photo.getvalue() if photo is not None else None) if register else {}
                     st.session_state.account_user = store.account(name, password, register, **profile)
                 except ValueError as error:
@@ -148,10 +172,10 @@ def manage_users(store, user):
     page_heading("User management", "Assign tournament permissions to registered accounts.")
     rows = store.directory(user)
     st.subheader("Registered users")
-    st.dataframe([{"Full name": name, "Country": COUNTRIES.get(country), "Username": login,
-                   "Site role": ROLE_NAMES.get(role, role)} for _, login, role, name, country in rows],
+    st.dataframe([{"Full name": name, "Country": country_label(country), "Gender": gender, "Username": login,
+                   "Site role": ROLE_NAMES.get(role, role)} for _, login, role, name, country, gender in rows],
                  hide_index=True, use_container_width=True)
-    editable = {uid: (login, role) for uid, login, role, _, _ in rows if role != "Superadmin"}
+    editable = {uid: (login, role) for uid, login, role, _, _, _ in rows if role != "Superadmin"}
     if not editable:
         st.info("New accounts will appear here after registration.")
         return
@@ -177,6 +201,8 @@ def select_event(store, user, demo):
             st.rerun()
         return current
     page_heading("Tournament desk", "CIE International Chess 2026")
+    if "deleted_event" in st.session_state:
+        st.success(f"Deleted tournament: {st.session_state.pop('deleted_event')}")
     can_create = user and (demo or user.get("siteRole") in ("Administrator","Superadmin"))
     if not user and not demo:
         actions = st.columns(2)
@@ -380,6 +406,21 @@ def event_screen(store, eid, user, demo):
         if arb and ev["audit"]:
             with st.expander("Recent changes"):
                 st.table([{"When": a["at"], "Account": a["actor"], "Change": a["detail"]} for a in reversed(ev["audit"])])
+        if role == "Administrator":
+            with st.expander("Delete tournament"):
+                st.warning("Deleting this tournament permanently removes its entries, pairings, scores and standings.")
+                st.text(ev["name"])
+                with st.form(prefix + "-delete"):
+                    confirmation = st.text_input("Type the exact tournament name to confirm")
+                    if st.form_submit_button("Permanently delete tournament"):
+                        try:
+                            store.delete_event(eid, ev["version"], user, confirmation)
+                        except ValueError as error:
+                            st.error(str(error))
+                        else:
+                            st.session_state.deleted_event = ev["name"]
+                            st.query_params.pop("event", None)
+                            st.rerun()
 
 
 def main():

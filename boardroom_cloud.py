@@ -18,6 +18,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 ENGINE = Path(__file__).resolve().parent / "lib" / "streamlit-engine.mjs"
 COUNTRIES = json.loads(Path(__file__).with_name("countries.json").read_text(encoding="utf-8"))
 PHOTO_LIMIT_MB = 8
+GENDERS = ("Male", "Female")
 ASSIGNABLE_ROLES = ("Player", "Organizer", "Judge", "Arbiter", "Administrator")
 NODE = ([sys.executable, "-m", "nodejs_wheel"]
         if importlib.util.find_spec("nodejs_wheel") else ["node"])
@@ -71,7 +72,8 @@ class Store:
                 staff TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, digest TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS br_profiles (
                 uid TEXT PRIMARY KEY REFERENCES br_users(uid), full_name TEXT NOT NULL,
-                country TEXT NOT NULL, thumbnail BYTEA)""")
+                country TEXT NOT NULL, thumbnail BYTEA,
+                gender TEXT CHECK (gender IN ('Male','Female')))""")
             db.execute("""CREATE TABLE IF NOT EXISTS br_attempts (
                 login TEXT PRIMARY KEY, expires BIGINT NOT NULL, attempts INTEGER NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS br_roles (
@@ -113,7 +115,7 @@ class Store:
     def directory(self, user):
         with self.connection() as db:
             self.require_superadmin(db, user)
-            return db.execute("""SELECT u.uid,u.login,COALESCE(r.role,'Player'),p.full_name,p.country FROM br_users u
+            return db.execute("""SELECT u.uid,u.login,COALESCE(r.role,'Player'),p.full_name,p.country,p.gender FROM br_users u
                 LEFT JOIN br_profiles p ON p.uid=u.uid
                 LEFT JOIN br_roles r ON r.uid=u.uid ORDER BY u.login""").fetchall()
 
@@ -150,6 +152,25 @@ class Store:
                      (event["id"], event["name"], event["date"], event["version"], json.dumps(event)))
         return event["id"]
 
+    def delete_event(self, event_id, version, user, confirmation):
+        if not user:
+            raise ValueError("Administrator access is required.")
+        with self.connection() as db:
+            query = "SELECT name,version,data FROM br_events WHERE id=?"
+            if self.url:
+                query += " FOR UPDATE"
+            row = self.sql(db, query, (event_id,)).fetchone()
+            if not row:
+                raise ValueError("Tournament no longer exists.")
+            if (self._role(db, user["userId"]) not in ("Superadmin", "Administrator")
+                    and json.loads(row[2])["owner"] != user["userId"]):
+                raise ValueError("Administrator access is required.")
+            if confirmation != row[0]:
+                raise ValueError("Type the exact tournament name to confirm deletion.")
+            if version != row[1] or self.sql(db, "DELETE FROM br_events WHERE id=? AND version=?",
+                                             (event_id, version)).rowcount != 1:
+                raise ValueError("This tournament has changed. Reopen it and review it before deleting.")
+
     def change(self, event_id, version, user, action):
         with self.connection() as db:
             if user:
@@ -176,7 +197,7 @@ class Store:
             if count != 1:
                 raise ValueError("The event changed. Refresh and try again.")
 
-    def account(self, login, password, register, *, full_name="", country=None, photo=None):
+    def account(self, login, password, register, *, full_name="", country=None, photo=None, gender=None):
         login = login.strip().lower()
         if register and login == "superadmin":
             raise ValueError("That username is reserved.")
@@ -188,6 +209,8 @@ class Store:
                 raise ValueError("Enter your full name (up to 70 characters).")
             if country not in COUNTRIES:
                 raise ValueError("Select your country.")
+            if gender is not None and gender not in GENDERS:
+                raise ValueError("Choose a listed gender or leave the field blank.")
         now = int(time.time())
         with self.connection() as db:
             row = self.sql(db, """INSERT INTO br_attempts(login,expires,attempts) VALUES(?,?,1)
@@ -209,16 +232,16 @@ class Store:
                     VALUES(?,?,?,?,?) ON CONFLICT(login) DO NOTHING""", (login, uid, staff, salt, digest))
                 if created.rowcount == 0:
                     raise ValueError("That username is already taken.")
-                self.sql(db, "INSERT INTO br_profiles(uid,full_name,country,thumbnail) VALUES(?,?,?,?)",
-                         (uid, full_name, country, thumbnail))
+                self.sql(db, "INSERT INTO br_profiles(uid,full_name,country,thumbnail,gender) VALUES(?,?,?,?,?)",
+                         (uid, full_name, country, thumbnail, gender))
                 has_photo = thumbnail is not None
             else:
                 if not record or not hmac.compare_digest(digest, record[3]):
                     raise ValueError("Username or password did not match.")
                 uid, staff = record[:2]
-                profile = self.sql(db, """SELECT full_name,country,thumbnail IS NOT NULL
+                profile = self.sql(db, """SELECT full_name,country,thumbnail IS NOT NULL,gender
                     FROM br_profiles WHERE uid=?""", (uid,)).fetchone()
-                full_name, country, has_photo = profile or ("", None, False)
+                full_name, country, has_photo, gender = profile or ("", None, False, None)
             self.sql(db, "DELETE FROM br_attempts WHERE login=?", (login,))
         return {"userId": uid, "email": staff, "name": login, "fullName": full_name,
-                "country": country, "hasPhoto": bool(has_photo)}
+                "country": country, "hasPhoto": bool(has_photo), "gender": gender}

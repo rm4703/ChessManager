@@ -12,19 +12,41 @@ from boardroom_cloud import Store, engine
 
 
 class TournamentFlow(unittest.TestCase):
+    def test_delete_tournament(self):
+        store = Store()
+        self.addCleanup(store.memory.close)
+        owner, player, admin = [store.account(n, "private test password", True, full_name=n, country="LK")
+                                for n in ("owner", "player", "admin")]
+        store.memory.execute("INSERT INTO br_roles VALUES(?, 'Administrator')", (admin["userId"],))
+        details = dict(name="Club Open", venue="Club", date="2026-12-01", time="10+5", format="Round robin")
+        eid, other = [store.create(owner, details) for _ in range(2)]
+        for actor, version, confirmation in [(None, 1, "Club Open"), ({**player, "siteRole":"Administrator"}, 1, "Club Open"),
+                                            (owner, 1, ""), (admin, 0, "Club Open")]:
+            with self.assertRaises(ValueError):
+                store.delete_event(eid, version, actor, confirmation)
+        store.delete_event(eid, 1, admin, "Club Open")
+        self.assertEqual([row[0] for row in store.list_events()], [other])
+        with self.assertRaises(ValueError):
+            store.read(eid)
+        store.delete_event(other, 1, owner, "Club Open")
+        self.assertEqual(store.account("player", "private test password", False), player)
+
     def test_registration_profile(self):
         store = Store()
         self.addCleanup(store.memory.close)
         password = "private test password"
-        def signup(name, country, photo=None):
-            return store.account("arya", password, True, full_name=name, country=country, photo=photo)
+        def signup(name, country, photo=None, gender=None):
+            return store.account("arya", password, True, full_name=name, country=country, photo=photo, gender=gender)
+        with self.assertRaises(ValueError):
+            signup("Arya Silva", "LK", gender="invalid")
         for name, country, photo in [(" ", "LK", None), ("Arya Silva", "", None),
                                      ("Arya Silva", "XX", None), ("Arya Silva", "LK", b"invalid")]:
             with self.assertRaises(ValueError):
                 signup(name, country, photo)
         with io.BytesIO() as upload:
             Image.new("RGBA", (400, 240), (255, 0, 0, 128)).save(upload, "PNG")
-            user = signup("  Arya Silva  ", "LK", upload.getvalue())
+            user = signup("  Arya Silva  ", "LK", upload.getvalue(), gender="Female")
+        self.assertEqual(user["gender"], "Female")
         self.assertEqual(user, store.account("arya", password, False))
         self.assertEqual((user["fullName"], user["country"]), ("Arya Silva", "LK"))
         with Image.open(io.BytesIO(store.profile_photo(user))) as saved:
@@ -34,6 +56,7 @@ class TournamentFlow(unittest.TestCase):
         self.assertEqual(user, store.account("arya", password, False))
         no_photo = store.account("marie", password, True, full_name="Marie Roy", country="CA")
         self.assertIsNone(store.profile_photo(no_photo))
+        self.assertIsNone(store.account("marie", password, False)["gender"])
         # Pre-existing logins and provisioned staff can have no profile row.
         store.memory.execute("DELETE FROM br_profiles WHERE uid=?", (no_photo["userId"],))
         legacy = store.account("marie", password, False)
@@ -120,6 +143,13 @@ class RehearsalScreen(unittest.TestCase):
             app.run(timeout=30)
             self.assertFalse(list(app.exception))
             self.assertTrue(any(t.label == "Pairings" for t in app.tabs))
+            confirmation = next(t for t in app.text_input if t.label.startswith("Type the exact tournament name"))
+            confirmation.set_value("Friday Club Cup")
+            next(b for b in app.button if b.label == "Permanently delete tournament").click()
+            app.run(timeout=30)
+            self.assertFalse(list(app.exception))
+            self.assertTrue(any("Deleted tournament: Friday Club Cup" in s.value for s in app.success))
+            self.assertFalse(any(b.label.startswith("Friday Club Cup") for b in app.button))
 
 
 if __name__ == "__main__":
