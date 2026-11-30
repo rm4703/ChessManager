@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import importlib.util
+import io
 import json
 import re
 import secrets
@@ -12,8 +13,11 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 ENGINE = Path(__file__).resolve().parent / "lib" / "streamlit-engine.mjs"
+COUNTRIES = json.loads(Path(__file__).with_name("countries.json").read_text(encoding="utf-8"))
+PHOTO_LIMIT_MB = 8
 ASSIGNABLE_ROLES = ("Player", "Organizer", "Judge", "Arbiter", "Administrator")
 NODE = ([sys.executable, "-m", "nodejs_wheel"]
         if importlib.util.find_spec("nodejs_wheel") else ["node"])
@@ -31,6 +35,27 @@ def engine(operation, user=None, event=None, action=None):
     return reply["value"]
 
 
+def profile_thumbnail(data):
+    if data is None:
+        return None
+    if len(data) > PHOTO_LIMIT_MB * 1024 * 1024:
+        raise ValueError(f"Choose a photo of {PHOTO_LIMIT_MB} MB or smaller.")
+    try:
+        with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
+            if image.width * image.height > 25_000_000:
+                raise ValueError("Choose a photo under 25 megapixels.")
+            image.draft("RGB", (512, 512))
+            small = ImageOps.fit(ImageOps.exif_transpose(image), (128, 128),
+                                 method=Image.Resampling.LANCZOS).convert("RGBA")
+            clean = Image.new("RGB", small.size, "white")
+            clean.paste(small, mask=small.getchannel("A"))
+            output = io.BytesIO()
+            clean.save(output, "JPEG", quality=85, optimize=True)
+            return output.getvalue()
+    except (UnidentifiedImageError, OSError, SyntaxError, Image.DecompressionBombError) as error:
+        raise ValueError("Choose a readable JPG, PNG or WebP photo.") from error
+
+
 class Store:
     """One private rehearsal connection or a fresh PostgreSQL connection per transaction."""
 
@@ -44,6 +69,9 @@ class Store:
             db.execute("""CREATE TABLE IF NOT EXISTS br_users (
                 login TEXT PRIMARY KEY, uid TEXT UNIQUE NOT NULL,
                 staff TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, digest TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS br_profiles (
+                uid TEXT PRIMARY KEY REFERENCES br_users(uid), full_name TEXT NOT NULL,
+                country TEXT NOT NULL, thumbnail BYTEA)""")
             db.execute("""CREATE TABLE IF NOT EXISTS br_attempts (
                 login TEXT PRIMARY KEY, expires BIGINT NOT NULL, attempts INTEGER NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS br_roles (
@@ -85,8 +113,14 @@ class Store:
     def directory(self, user):
         with self.connection() as db:
             self.require_superadmin(db, user)
-            return db.execute("""SELECT u.uid,u.login,COALESCE(r.role,'Player') FROM br_users u
+            return db.execute("""SELECT u.uid,u.login,COALESCE(r.role,'Player'),p.full_name,p.country FROM br_users u
+                LEFT JOIN br_profiles p ON p.uid=u.uid
                 LEFT JOIN br_roles r ON r.uid=u.uid ORDER BY u.login""").fetchall()
+
+    def profile_photo(self, user):
+        with self.connection() as db:
+            row = self.sql(db, "SELECT thumbnail FROM br_profiles WHERE uid=?", (user["userId"],)).fetchone()
+            return bytes(row[0]) if row and row[0] else None
 
     def assign_role(self, user, uid, role):
         with self.connection() as db:
@@ -142,12 +176,18 @@ class Store:
             if count != 1:
                 raise ValueError("The event changed. Refresh and try again.")
 
-    def account(self, login, password, register):
+    def account(self, login, password, register, *, full_name="", country=None, photo=None):
         login = login.strip().lower()
         if register and login == "superadmin":
             raise ValueError("That username is reserved.")
         if not re.fullmatch(r"[a-z0-9_.-]{3,32}", login) or not 12 <= len(password) <= 128:
             raise ValueError("Use a 3–32 character username and a 12–128 character password.")
+        if register:
+            full_name = full_name.strip()
+            if not full_name or len(full_name.encode("utf-16-le")) > 140:
+                raise ValueError("Enter your full name (up to 70 characters).")
+            if country not in COUNTRIES:
+                raise ValueError("Select your country.")
         now = int(time.time())
         with self.connection() as db:
             row = self.sql(db, """INSERT INTO br_attempts(login,expires,attempts) VALUES(?,?,1)
@@ -157,6 +197,8 @@ class Store:
                 RETURNING attempts""", (login, now + 600, now, now)).fetchone()
         if row[0] > 15:
             raise ValueError("Too many attempts. Try again in ten minutes.")
+        if register:
+            thumbnail = profile_thumbnail(photo)
         with self.connection() as db:
             record = self.sql(db, "SELECT uid,staff,salt,digest FROM br_users WHERE login=?", (login,)).fetchone()
             salt = secrets.token_hex(16) if register or not record else record[2]
@@ -167,9 +209,16 @@ class Store:
                     VALUES(?,?,?,?,?) ON CONFLICT(login) DO NOTHING""", (login, uid, staff, salt, digest))
                 if created.rowcount == 0:
                     raise ValueError("That username is already taken.")
+                self.sql(db, "INSERT INTO br_profiles(uid,full_name,country,thumbnail) VALUES(?,?,?,?)",
+                         (uid, full_name, country, thumbnail))
+                has_photo = thumbnail is not None
             else:
                 if not record or not hmac.compare_digest(digest, record[3]):
                     raise ValueError("Username or password did not match.")
                 uid, staff = record[:2]
+                profile = self.sql(db, """SELECT full_name,country,thumbnail IS NOT NULL
+                    FROM br_profiles WHERE uid=?""", (uid,)).fetchone()
+                full_name, country, has_photo = profile or ("", None, False)
             self.sql(db, "DELETE FROM br_attempts WHERE login=?", (login,))
-        return {"userId": uid, "email": staff, "name": login}
+        return {"userId": uid, "email": staff, "name": login, "fullName": full_name,
+                "country": country, "hasPhoto": bool(has_photo)}

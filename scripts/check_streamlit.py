@@ -1,8 +1,10 @@
 """Exercise Boardroom's Streamlit storage adapter with the shared tournament engine."""
 import importlib.util
+import io
 import sys
 import unittest
 from pathlib import Path
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -10,13 +12,41 @@ from boardroom_cloud import Store, engine
 
 
 class TournamentFlow(unittest.TestCase):
+    def test_registration_profile(self):
+        store = Store()
+        self.addCleanup(store.memory.close)
+        password = "private test password"
+        def signup(name, country, photo=None):
+            return store.account("arya", password, True, full_name=name, country=country, photo=photo)
+        for name, country, photo in [(" ", "LK", None), ("Arya Silva", "", None),
+                                     ("Arya Silva", "XX", None), ("Arya Silva", "LK", b"invalid")]:
+            with self.assertRaises(ValueError):
+                signup(name, country, photo)
+        with io.BytesIO() as upload:
+            Image.new("RGBA", (400, 240), (255, 0, 0, 128)).save(upload, "PNG")
+            user = signup("  Arya Silva  ", "LK", upload.getvalue())
+        self.assertEqual(user, store.account("arya", password, False))
+        self.assertEqual((user["fullName"], user["country"]), ("Arya Silva", "LK"))
+        with Image.open(io.BytesIO(store.profile_photo(user))) as saved:
+            self.assertEqual((saved.format, saved.size), ("JPEG", (128, 128)))
+        with self.assertRaises(ValueError):
+            signup("Someone Else", "US")
+        self.assertEqual(user, store.account("arya", password, False))
+        no_photo = store.account("marie", password, True, full_name="Marie Roy", country="CA")
+        self.assertIsNone(store.profile_photo(no_photo))
+        # Pre-existing logins and provisioned staff can have no profile row.
+        store.memory.execute("DELETE FROM br_profiles WHERE uid=?", (no_photo["userId"],))
+        legacy = store.account("marie", password, False)
+        self.assertEqual((legacy["name"], legacy["fullName"], legacy["hasPhoto"]), ("marie", "", False))
+
     def test_site_roles(self):
         store = Store()
         self.addCleanup(store.memory.close)
         password = "private test password"
         with self.assertRaises(ValueError):
             store.account("SuperAdmin", password, True)
-        root, owner, player = [store.account(name, password, True) for name in ("root_test","owner","player")]
+        root, owner, player = [store.account(name, password, True, full_name=name, country="LK")
+                               for name in ("root_test","owner","player")]
         store.memory.execute("INSERT INTO br_roles VALUES(?, 'Superadmin')", (root["userId"],))
         eid = store.create(owner, dict(name="Open", venue="Club", date="2026-12-01",
                                        time="10+5", format="Round robin"))
@@ -43,7 +73,7 @@ class TournamentFlow(unittest.TestCase):
         self.addCleanup(store.memory.close)
         password = "private test password"
         admin, arbiter, *players = [
-            store.account(name, password, True)
+            store.account(name, password, True, full_name=name, country="LK")
             for name in ("admin", "arbiter", "player_a", "player_b", "player_c", "player_d")
         ]
         self.assertEqual(admin, store.account("ADMIN", password, False))
@@ -82,7 +112,7 @@ class RehearsalScreen(unittest.TestCase):
     def test_open_rehearsal(self):
         from unittest.mock import patch
         from streamlit.testing.v1 import AppTest
-        with patch.dict("os.environ", {"DATABASE_URL": ""}):
+        with patch.dict("os.environ", {"DATABASE_URL": ""}), patch("streamlit.secrets", {}):
             app = AppTest.from_file(str(ROOT / "streamlit_app.py")).run(timeout=30)
             self.assertFalse(list(app.exception))
             self.assertTrue(any(s.value == "Tournaments" for s in app.subheader))

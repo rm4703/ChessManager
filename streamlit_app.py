@@ -10,7 +10,7 @@ from pathlib import Path
 import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
-from boardroom_cloud import ASSIGNABLE_ROLES, Store, engine
+from boardroom_cloud import ASSIGNABLE_ROLES, COUNTRIES, PHOTO_LIMIT_MB, Store, engine
 
 st.set_page_config(page_title="Boardroom Chess", page_icon="🏆", layout="centered")
 
@@ -89,7 +89,13 @@ def account(store, rehearsal):
     user = st.session_state.get("account_user")
     if user:
         user = {**user, "siteRole": store.site_role(user)}
-        st.sidebar.text(user["name"])
+        if user.get("hasPhoto"):
+            photo = store.profile_photo(user)
+            if photo:
+                st.sidebar.image(photo, width=64)
+        st.sidebar.text(user.get("fullName") or user["name"])
+        if user.get("country"):
+            st.sidebar.caption(COUNTRIES[user["country"]])
         st.sidebar.caption(ROLE_NAMES.get(user["siteRole"], user["siteRole"]))
         with st.sidebar.expander("Staff assignment ID"):
             st.code(user["email"])
@@ -109,12 +115,19 @@ def account_form(store, register):
     mode = "Create account" if register else "Sign in"
     st.subheader(mode)
     with st.form("signup" if register else "signin"):
+        if register:
+            full_name = st.text_input("Full name", max_chars=70, autocomplete="name")
+            country = st.selectbox("Country", list(COUNTRIES), format_func=COUNTRIES.get,
+                                   index=None, placeholder="Select your country")
         name = st.text_input("Username", autocomplete="username")
         password = st.text_input("Password", type="password",
                                  autocomplete="new-password" if register else "current-password")
         if register:
             confirmation = st.text_input("Confirm password", type="password", autocomplete="new-password")
             st.caption("Use a 3–32 character username and a password of at least 12 characters.")
+            photo = st.file_uploader("Profile picture (optional)", type=["jpg", "jpeg", "png", "webp"],
+                                     max_upload_size=PHOTO_LIMIT_MB,
+                                     help="Your photo will be cropped to a 128 × 128 pixel thumbnail.")
         if st.form_submit_button(mode, type="primary", use_container_width=True):
             if register and not confirmation:
                 st.error("Enter your password again to confirm it.")
@@ -122,7 +135,9 @@ def account_form(store, register):
                 st.error("Passwords do not match. Re-enter the confirmation.")
             else:
                 try:
-                    st.session_state.account_user = store.account(name, password, register)
+                    profile = dict(full_name=full_name, country=country,
+                                   photo=photo.getvalue() if photo is not None else None) if register else {}
+                    st.session_state.account_user = store.account(name, password, register, **profile)
                 except ValueError as error:
                     st.error(str(error))
                 else:
@@ -133,9 +148,10 @@ def manage_users(store, user):
     page_heading("User management", "Assign tournament permissions to registered accounts.")
     rows = store.directory(user)
     st.subheader("Registered users")
-    st.dataframe([{"Username": login, "Site role": ROLE_NAMES.get(role, role)} for _, login, role in rows],
+    st.dataframe([{"Full name": name, "Country": COUNTRIES.get(country), "Username": login,
+                   "Site role": ROLE_NAMES.get(role, role)} for _, login, role, name, country in rows],
                  hide_index=True, use_container_width=True)
-    editable = {uid: (login, role) for uid, login, role in rows if role != "Superadmin"}
+    editable = {uid: (login, role) for uid, login, role, _, _ in rows if role != "Superadmin"}
     if not editable:
         st.info("New accounts will appear here after registration.")
         return
@@ -230,7 +246,7 @@ def event_screen(store, eid, user, demo):
     if pre and mine is None and user:
         with st.expander("Register to play", expanded=not (arb or org)):
             with st.form(prefix + "-join"):
-                player_name = st.text_input("Player name", value=user["name"])
+                player_name = st.text_input("Player name", value=user.get("fullName") or user["name"])
                 ready = st.checkbox("I am at the venue and ready to play")
                 if st.form_submit_button("Register"):
                     change("register", **{"self": True, "name": player_name, "checkIn": ready})
