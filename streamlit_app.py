@@ -58,16 +58,28 @@ def account(store, rehearsal):
             del st.session_state.account_user
             st.rerun()
         return user
-    with st.sidebar.form("account", clear_on_submit=True):
-        st.subheader("Player account")
-        name = st.text_input("Username")
-        password = st.text_input("Password", type="password")
-        st.caption("New accounts use 3–32 username characters and at least 12 password characters.")
-        login = st.form_submit_button("Sign in")
-        register = st.form_submit_button("Create account")
-        if login or register:
-            st.session_state.account_user = store.account(name, password, register)
-            st.rerun()
+    st.sidebar.subheader("Player account")
+    mode = st.sidebar.radio("Account action", ["Sign in", "Create account"], horizontal=True)
+    register = mode == "Create account"
+    with st.sidebar.form("signup" if register else "signin"):
+        name = st.text_input("Username", autocomplete="username")
+        password = st.text_input("Password", type="password",
+                                 autocomplete="new-password" if register else "current-password")
+        if register:
+            confirmation = st.text_input("Confirm password", type="password", autocomplete="new-password")
+            st.caption("Use a 3–32 character username and a password of at least 12 characters.")
+        if st.form_submit_button(mode):
+            if register and not confirmation:
+                st.error("Enter your password again to confirm it.")
+            elif register and confirmation != password:
+                st.error("Passwords do not match. Re-enter the confirmation.")
+            else:
+                try:
+                    st.session_state.account_user = store.account(name, password, register)
+                except ValueError as error:
+                    st.error(str(error))
+                else:
+                    st.rerun()
     return None
 
 
