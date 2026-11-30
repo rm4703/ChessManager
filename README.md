@@ -14,7 +14,9 @@ With empty secrets, each browser session gets its own temporary rehearsal. For a
 DATABASE_URL = "postgresql://USERNAME:PASSWORD@HOST:5432/DATABASE?sslmode=require"
 ```
 
-After the app restarts, choose **Create account**, create a tournament, and copy its registration link for players. Everyone who opens that link uses the same roster, boards, and standings. The Streamlit edition stores its own accounts and events in PostgreSQL. Rehearsal and self-hosted SQLite data are separate.
+For a fresh deployment, set `DATABASE_URL` in your local shell and run `python scripts/provision_superadmin.py` once. The command prompts for the initial password. The CIE deployment already has its own provisioned superadmin.
+
+Players and staff use **Create account** to register. The superadmin signs in and opens **User management** to assign site-wide roles. Registration desk staff manage entries and attendance. Judges submit board results, and chief arbiters or administrators confirm them. Site administrators and the superadmin can create tournaments and share their registration links. An existing event owner retains administrator access to that event. Event-specific staff assignments override the site-wide registration desk, judge or chief arbiter role for that tournament.
 
 For a local rehearsal, run `python -m pip install -r requirements.txt`, then `python -m streamlit run streamlit_app.py`.
 

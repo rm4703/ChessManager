@@ -1,17 +1,53 @@
 """Boardroom Chess on Streamlit Community Cloud. Run with streamlit run streamlit_app.py."""
 import csv
+import base64
 import io
 import os
 from datetime import date
+from html import escape
+from pathlib import Path
 
 import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
-from boardroom_cloud import Store, engine
+from boardroom_cloud import ASSIGNABLE_ROLES, Store, engine
 
 st.set_page_config(page_title="Boardroom Chess", page_icon="🏆", layout="centered")
 
 FORMATS = ["Round robin", "Club Swiss", "Swiss import"]
+ROLE_DESCRIPTIONS = {
+    "Player": "Registers, checks in and reports results for their own games.",
+    "Organizer": "Manages player entries and attendance across tournaments.",
+    "Judge": "Submits board results for an arbiter or administrator to confirm.",
+    "Arbiter": "Publishes pairings and confirms or corrects results across tournaments.",
+    "Administrator": "Manages tournaments, pairings, rosters and event staff across the site.",
+}
+ROLE_NAMES = {"Organizer": "Registration desk", "Arbiter": "Chief arbiter"}
+
+
+@st.cache_data(show_spinner=False)
+def board_photo():
+    photo = Path(__file__).parent / "public" / "chess-hero.webp"
+    return base64.b64encode(photo.read_bytes()).decode("ascii")
+
+
+def page_heading(title, detail):
+    st.html(f"""
+    <style>
+      .boardroom-cover {{position:relative;overflow:hidden;isolation:isolate;border-radius:16px;
+        background:#17342c;color:white;padding:clamp(1.4rem,5vw,3.2rem);margin:0 0 .7rem;}}
+      .boardroom-cover img {{position:absolute;right:0;top:0;height:100%;width:63%;
+        object-fit:cover;object-position:60% 50%;z-index:-2;}}
+      .boardroom-cover::before {{content:"";position:absolute;inset:0;z-index:-1;
+        background:linear-gradient(90deg,#17342c 24%,rgba(23,52,44,.90) 48%,rgba(23,52,44,.28));}}
+      .boardroom-cover h1 {{color:white;font-family:Georgia,serif;letter-spacing:-.035em;
+        line-height:1.12;font-size:clamp(2.1rem,5vw,3.75rem);padding:0;max-width:78%;overflow-wrap:anywhere;}}
+      .boardroom-cover p {{color:#f5f4e9;font-size:.96rem;line-height:1.5;margin:.7rem 0 0;max-width:70%;}}
+      @media(max-width:600px) {{.boardroom-cover p,.boardroom-cover h1 {{max-width:95%;}}
+        .boardroom-cover::before {{background:linear-gradient(90deg,#17342c 15%,rgba(23,52,44,.78));}}}}
+    </style>
+    <header class="boardroom-cover"><img alt="" src="data:image/webp;base64,{board_photo()}">
+    <h1>{escape(title)}</h1><p>{escape(detail)}</p></header>""")
 DEMO = {
     name: {"userId": "demo-" + name, "email": name.lower() + "@boardroom.local", "name": name}
     for name in ("Mira", "Sam", "Imani", "Asha", "Mateo")
@@ -44,6 +80,7 @@ def storage():
 
 
 def account(store, rehearsal):
+    st.sidebar.markdown("### ♞ Boardroom Chess")
     if rehearsal:
         names = {"Mira": "Mira · administrator", "Sam": "Sam · organizer", "Imani": "Imani · arbiter",
                  "Asha": "Asha · player", "Mateo": "Mateo · player", "Spectator": "Spectator"}
@@ -51,24 +88,34 @@ def account(store, rehearsal):
         return DEMO.get(selected)
     user = st.session_state.get("account_user")
     if user:
-        st.sidebar.write("Signed in as **" + user["name"] + "**")
-        st.sidebar.caption("Your staff assignment ID")
-        st.sidebar.code(user["email"])
+        user = {**user, "siteRole": store.site_role(user)}
+        st.sidebar.text(user["name"])
+        st.sidebar.caption(ROLE_NAMES.get(user["siteRole"], user["siteRole"]))
+        with st.sidebar.expander("Staff assignment ID"):
+            st.code(user["email"])
         if st.sidebar.button("Sign out"):
             del st.session_state.account_user
             st.rerun()
         return user
-    st.sidebar.subheader("Player account")
-    mode = st.sidebar.radio("Account action", ["Sign in", "Create account"], horizontal=True)
-    register = mode == "Create account"
-    with st.sidebar.form("signup" if register else "signin"):
+    if st.sidebar.button("Sign in", key="sidebar-login", use_container_width=True):
+        account_form(store, False)
+    if st.sidebar.button("Create account", key="sidebar-signup", use_container_width=True):
+        account_form(store, True)
+    return None
+
+
+@st.dialog("Player account")
+def account_form(store, register):
+    mode = "Create account" if register else "Sign in"
+    st.subheader(mode)
+    with st.form("signup" if register else "signin"):
         name = st.text_input("Username", autocomplete="username")
         password = st.text_input("Password", type="password",
                                  autocomplete="new-password" if register else "current-password")
         if register:
             confirmation = st.text_input("Confirm password", type="password", autocomplete="new-password")
             st.caption("Use a 3–32 character username and a password of at least 12 characters.")
-        if st.form_submit_button(mode):
+        if st.form_submit_button(mode, type="primary", use_container_width=True):
             if register and not confirmation:
                 st.error("Enter your password again to confirm it.")
             elif register and confirmation != password:
@@ -80,10 +127,32 @@ def account(store, rehearsal):
                     st.error(str(error))
                 else:
                     st.rerun()
-    return None
 
 
-def select_event(store, user):
+def manage_users(store, user):
+    page_heading("User management", "Assign tournament permissions to registered accounts.")
+    rows = store.directory(user)
+    st.subheader("Registered users")
+    st.dataframe([{"Username": login, "Site role": ROLE_NAMES.get(role, role)} for _, login, role in rows],
+                 hide_index=True, use_container_width=True)
+    editable = {uid: (login, role) for uid, login, role in rows if role != "Superadmin"}
+    if not editable:
+        st.info("New accounts will appear here after registration.")
+        return
+    st.subheader("Assign a role")
+    uid = st.selectbox("Registered user", list(editable), format_func=lambda uid: editable[uid][0])
+    login, current = editable[uid]
+    role = st.selectbox("Site role", ASSIGNABLE_ROLES, index=ASSIGNABLE_ROLES.index(current),
+                        format_func=lambda role: ROLE_NAMES.get(role, role),
+                        key=f"role-choice-{uid}-{current}")
+    st.caption(ROLE_DESCRIPTIONS[role])
+    if st.button("Save role", type="primary", disabled=role == current):
+        store.assign_role(user, uid, role)
+        st.session_state.role_notice = f"{login} now has the {ROLE_NAMES.get(role, role)} site role."
+        st.rerun()
+
+
+def select_event(store, user, demo):
     rows = store.list_events()
     current = st.query_params.get("event")
     if current:
@@ -91,14 +160,25 @@ def select_event(store, user):
             del st.query_params["event"]
             st.rerun()
         return current
-    st.title("Tournament desk")
+    page_heading("Tournament desk", "CIE International Chess 2026")
+    can_create = user and (demo or user.get("siteRole") in ("Administrator","Superadmin"))
+    if not user and not demo:
+        actions = st.columns(2)
+        if actions[0].button("Sign in", key="desk-login", type="primary", use_container_width=True):
+            account_form(store, False)
+        if actions[1].button("Create account", key="desk-signup", use_container_width=True):
+            account_form(store, True)
+    st.subheader("Tournaments")
     for eid, name, day in rows:
         if st.button(f"{name} · {day}", key="open-" + eid, use_container_width=True):
             st.query_params["event"] = eid
             st.rerun()
     if not rows:
-        st.info("No tournaments yet.")
-    if user:
+        with st.container(border=True):
+            st.markdown("**No tournaments yet**")
+            st.caption("Create a tournament below to open registration." if can_create else
+                       "Tournament registration will appear here when an administrator opens an event.")
+    if can_create:
         with st.expander("New tournament", expanded=not rows):
             with st.form("create-event"):
                 name = st.text_input("Tournament name")
@@ -108,13 +188,13 @@ def select_event(store, user):
                 fmt = st.selectbox("Format", FORMATS)
                 rounds = st.number_input("Swiss rounds (round robin uses field size)", 1, 30, 5)
                 automatic = st.checkbox("Automatically publish rounds for round robin or Club Swiss", True)
-                if st.form_submit_button("Create tournament"):
+                if st.form_submit_button("Create tournament", type="primary"):
                     eid = store.create(user, dict(name=name, venue=venue, date=str(day), time=time_control,
                                                   format=fmt, limit=rounds, autoPair=automatic))
                     st.query_params["event"] = eid
                     st.rerun()
-    else:
-        st.caption("Sign in to create a tournament or register as a player.")
+    elif not user and rows:
+        st.caption("Sign in or create an account to register as a player.")
     st.stop()
 
 
@@ -136,9 +216,12 @@ def event_screen(store, eid, user, demo):
         store.change(eid, ev["version"], user, {"type": kind, **fields})
         st.rerun()
 
-    st.caption("BOARDROOM CHESS  /  " + role.upper())
-    st.title(ev["name"])
-    st.caption(" · ".join([ev["venue"], ev["date"], ev["format"], ev["time"], ev["status"]]))
+    page_heading(ev["name"], f"{ev['venue']} · {ev['date']}")
+    st.caption(f"{ev['format']} · {ev['time']} · {role} view")
+    summary = st.columns(3)
+    summary[0].metric("Event status", ev["status"])
+    summary[1].metric("Registered players", len(players))
+    summary[2].metric("Current round", last["n"] if last else "—")
     if ev.get("pairingIssue") and arb:
         st.warning(ev["pairingIssue"])
     if not demo:
@@ -152,7 +235,15 @@ def event_screen(store, eid, user, demo):
                 if st.form_submit_button("Register"):
                     change("register", **{"self": True, "name": player_name, "checkIn": ready})
     elif pre and not user:
-        st.info("Sign in or create a player account in the sidebar to register.")
+        if demo:
+            st.info("Choose a player in the rehearsal sidebar to register.")
+        else:
+            st.info("Sign in to register for this tournament.")
+            actions = st.columns(2)
+            if actions[0].button("Sign in", key="event-login", type="primary", use_container_width=True):
+                account_form(store, False)
+            if actions[1].button("Create account", key="event-signup", use_container_width=True):
+                account_form(store, True)
     if mine:
         own = next(p for p in players if p["id"] == mine)
         if pre and not own["checked"]:
@@ -184,22 +275,28 @@ def event_screen(store, eid, user, demo):
                       for i, g in enumerate(round_["games"], 1)])
             eligible = [i for i, g in enumerate(round_["games"]) if g["b"] and
                         ((arb and state in ("Published", "Closed")) or
+                         (role == "Judge" and state == "Published" and not g["result"]) or
                          (mine in (g["w"], g["b"]) and state == "Published" and not g["result"]))]
             if eligible:
                 key = f"{prefix}-{n}"
                 index = st.selectbox("Result entry board", eligible, key=key + "-board",
                                      format_func=lambda i: f"{i+1}. {names[round_['games'][i]['w']]} vs {names[round_['games'][i]['b']]}")
                 game = round_["games"][index]
+                if game.get("judgeReport"):
+                    st.info(f"Judge {game['judgeReport']['name']} submitted {game['judgeReport']['result']}. Awaiting confirmation.")
                 for pid, result in game["reports"].items():
                     st.write(f"{names[int(pid)]} reported {result}")
                 with st.form(key + "-score-" + str(index)):
-                    choices = ev["results"] if arb else [s for s in ev["results"] if "F" not in s]
+                    choices = ev["results"] if arb or role == "Judge" else [s for s in ev["results"] if "F" not in s]
                     score = st.selectbox("Result (White first)", choices, index=None)
                     reason = st.text_input("Reason for correction") if game["result"] else ""
                     if st.form_submit_button("Confirm result" if arb else "Report result"):
                         if not score:
                             raise ValueError("Choose a result.")
-                        change("amend" if state=="Closed" else "result" if arb else "report",
+                        action = "judgeReport" if role == "Judge" else "report"
+                        if arb:
+                            action = "amend" if state == "Closed" else "result"
+                        change(action,
                                round=n, board=index, result=score, reason=reason)
         else:
             st.write("The first round will appear when pairings are published.")
@@ -274,9 +371,16 @@ def main():
     if demo:
         st.info("Private rehearsal · Your changes last for this browser session. Configure DATABASE_URL for a shared tournament.")
     user = account(store, demo)
+    if user and user.get("siteRole") == "Superadmin":
+        page = st.sidebar.radio("Workspace", ["Tournament desk", "User management"])
+        if page == "User management":
+            if "role_notice" in st.session_state:
+                st.success(st.session_state.pop("role_notice"))
+            manage_users(store, user)
+            return
     if demo and user:
         st.sidebar.caption("Rehearsal staff ID: " + user["email"])
-    event_screen(store, select_event(store, user), user, demo)
+    event_screen(store, select_event(store, user, demo), user, demo)
 
 
 try:

@@ -10,6 +10,34 @@ from boardroom_cloud import Store, engine
 
 
 class TournamentFlow(unittest.TestCase):
+    def test_site_roles(self):
+        store = Store()
+        self.addCleanup(store.memory.close)
+        password = "private test password"
+        with self.assertRaises(ValueError):
+            store.account("SuperAdmin", password, True)
+        root, owner, player = [store.account(name, password, True) for name in ("root_test","owner","player")]
+        store.memory.execute("INSERT INTO br_roles VALUES(?, 'Superadmin')", (root["userId"],))
+        eid = store.create(owner, dict(name="Open", venue="Club", date="2026-12-01",
+                                       time="10+5", format="Round robin"))
+        self.assertEqual(len(store.directory(root)), 3)
+        with self.assertRaises(ValueError):
+            store.directory(owner)
+        with self.assertRaises(ValueError):
+            store.assign_role({**player, "siteRole":"Superadmin"}, player["userId"], "Administrator")
+        with self.assertRaises(ValueError):
+            store.assign_role(root, root["userId"], "Player")
+        with self.assertRaises(ValueError):
+            store.assign_role(root, player["userId"], "Superadmin")
+        for role in ("Organizer","Judge","Arbiter","Administrator","Player"):
+            store.assign_role(root, player["userId"], role)
+            self.assertEqual(engine("view", {**player,"siteRole":store.site_role(player)},
+                                    store.read(eid))["role"], role)
+        with self.assertRaises(ValueError):
+            store.change(eid, 1, {**player,"siteRole":"Administrator"},
+                         dict(type="staff",email=player["email"],role="Arbiter"))
+        store.change(eid, 1, root, dict(type="staff",email=player["email"],role="Arbiter"))
+
     def test_shared_event(self):
         store = Store()
         self.addCleanup(store.memory.close)
@@ -57,11 +85,11 @@ class RehearsalScreen(unittest.TestCase):
         with patch.dict("os.environ", {"DATABASE_URL": ""}):
             app = AppTest.from_file(str(ROOT / "streamlit_app.py")).run(timeout=30)
             self.assertFalse(list(app.exception))
-            self.assertEqual(app.title[0].value, "Tournament desk")
+            self.assertTrue(any(s.value == "Tournaments" for s in app.subheader))
             next(b for b in app.button if b.label.startswith("Friday Club Cup")).click()
             app.run(timeout=30)
             self.assertFalse(list(app.exception))
-            self.assertEqual(app.title[0].value, "Friday Club Cup")
+            self.assertTrue(any(t.label == "Pairings" for t in app.tabs))
 
 
 if __name__ == "__main__":

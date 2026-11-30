@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent / "lib" / "streamlit-engine.mjs"
+ASSIGNABLE_ROLES = ("Player", "Organizer", "Judge", "Arbiter", "Administrator")
 NODE = ([sys.executable, "-m", "nodejs_wheel"]
         if importlib.util.find_spec("nodejs_wheel") else ["node"])
 
@@ -45,6 +46,9 @@ class Store:
                 staff TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, digest TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS br_attempts (
                 login TEXT PRIMARY KEY, expires BIGINT NOT NULL, attempts INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS br_roles (
+                uid TEXT PRIMARY KEY REFERENCES br_users(uid),
+                role TEXT NOT NULL CHECK (role IN ('Player','Organizer','Judge','Arbiter','Administrator','Superadmin')))""")
 
     @contextmanager
     def connection(self):
@@ -66,6 +70,36 @@ class Store:
         with self.connection() as db:
             return db.execute("SELECT id,name,day FROM br_events ORDER BY day DESC,name,id").fetchall()
 
+    def _role(self, db, uid):
+        row = self.sql(db, "SELECT role FROM br_roles WHERE uid=?", (uid,)).fetchone()
+        return row[0] if row else "Player"
+
+    def site_role(self, user):
+        with self.connection() as db:
+            return self._role(db, user["userId"])
+
+    def require_superadmin(self, db, user):
+        if not user or self._role(db, user["userId"]) != "Superadmin":
+            raise ValueError("Superadmin access is required.")
+
+    def directory(self, user):
+        with self.connection() as db:
+            self.require_superadmin(db, user)
+            return db.execute("""SELECT u.uid,u.login,COALESCE(r.role,'Player') FROM br_users u
+                LEFT JOIN br_roles r ON r.uid=u.uid ORDER BY u.login""").fetchall()
+
+    def assign_role(self, user, uid, role):
+        with self.connection() as db:
+            self.require_superadmin(db, user)
+            if role not in ASSIGNABLE_ROLES:
+                raise ValueError("Choose a listed account role.")
+            changed = self.sql(db, """INSERT INTO br_roles(uid,role)
+                SELECT uid,? FROM br_users WHERE uid=?
+                ON CONFLICT(uid) DO UPDATE SET role=excluded.role
+                WHERE br_roles.role <> 'Superadmin'""", (role, uid))
+            if changed.rowcount != 1:
+                raise ValueError("Choose an existing account other than the superadmin.")
+
     def read(self, event_id):
         with self.connection() as db:
             row = self.sql(db, "SELECT data FROM br_events WHERE id=?", (event_id,)).fetchone()
@@ -74,14 +108,18 @@ class Store:
         return json.loads(row[0])
 
     def create(self, user, action):
-        event = engine("create", user, action=action)
         with self.connection() as db:
+            if self.url and (not user or self._role(db, user["userId"]) not in ("Superadmin", "Administrator")):
+                raise ValueError("A site administrator can create a tournament.")
+            event = engine("create", user, action=action)
             self.sql(db, "INSERT INTO br_events VALUES(?,?,?,?,?)",
                      (event["id"], event["name"], event["date"], event["version"], json.dumps(event)))
         return event["id"]
 
     def change(self, event_id, version, user, action):
         with self.connection() as db:
+            if user:
+                user = {**user, "siteRole": self._role(db, user["userId"])}
             query = "SELECT version,data FROM br_events WHERE id=?"
             if self.url:
                 query += " FOR UPDATE"
@@ -106,6 +144,8 @@ class Store:
 
     def account(self, login, password, register):
         login = login.strip().lower()
+        if register and login == "superadmin":
+            raise ValueError("That username is reserved.")
         if not re.fullmatch(r"[a-z0-9_.-]{3,32}", login) or not 12 <= len(password) <= 128:
             raise ValueError("Use a 3–32 character username and a 12–128 character password.")
         now = int(time.time())
