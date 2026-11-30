@@ -4,6 +4,22 @@ Boardroom manages individual over-the-board tournaments. The included server sha
 
 ## Try the site immediately
 
+### Host on Streamlit Community Cloud
+
+Open [Streamlit Community Cloud](https://share.streamlit.io/), sign in with the GitHub account that has access to this repository, and choose **Create app**. Select repository `rm4703/ChessManager`, branch `main`, and main file `streamlit_app.py`. Under **Advanced settings**, select Python 3.12, then deploy. The Python requirements include the Node runtime used by the tournament engine.
+
+With empty secrets, each browser session gets its own temporary rehearsal. For a shared event, create a persistent PostgreSQL database and paste its connection string into the app's **Secrets** settings using the following format. Use the database provider's real credentials and an account that can create tables. Keep that string out of GitHub.
+
+```toml
+DATABASE_URL = "postgresql://USERNAME:PASSWORD@HOST:5432/DATABASE?sslmode=require"
+```
+
+After the app restarts, choose **Create account**, create a tournament, and copy its registration link for players. Everyone who opens that link uses the same roster, boards, and standings. The Streamlit edition stores its own accounts and events in PostgreSQL. Rehearsal and self-hosted SQLite data are separate.
+
+For a local rehearsal, run `python -m pip install -r requirements.txt`, then `python -m streamlit run streamlit_app.py`.
+
+### Open the single-file preview
+
 Open **Boardroom-Preview.html** in a browser to rehearse a tournament on one device without installing anything. Use the account selector to rehearse as the organizer or either of two players. Its data stays in that browser. Use the server below for shared events and separate accounts.
 
 ## Open on Windows
