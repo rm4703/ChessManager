@@ -119,6 +119,16 @@ class TournamentFlow(unittest.TestCase):
             store.change(eid, 1, {**player,"siteRole":"Administrator"},
                          dict(type="staff",email=player["email"],role="Arbiter"))
         store.change(eid, 1, root, dict(type="staff",email=player["email"],role="Arbiter"))
+        ids = store.staff_ids([root["email"], player["email"]])
+        self.assertRegex(ids[player["email"]], r"^S[0-9]{4}$")
+        self.assertNotEqual(ids[root["email"]], ids[player["email"]])
+        with self.assertRaises(ValueError):
+            store.change(eid, 2, root, dict(type="staff",email="S9999",role="Remove"))
+        store.change(eid, 2, root, dict(type="staff",email=ids[player["email"]].lower(),role="Organizer"))
+        self.assertEqual(store.read(eid)["staff"], [{"email":player["email"],"role":"Organizer"}])
+        self.assertEqual(engine("view", player, store.read(eid))["role"], "Organizer")
+        store.change(eid, 3, root, dict(type="staff",email=ids[player["email"]],role="Remove"))
+        self.assertEqual(store.read(eid)["staff"], [])
 
     def test_shared_event(self):
         store = Store()

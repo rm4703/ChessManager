@@ -71,9 +71,10 @@ class Store:
             db.execute("""CREATE TABLE IF NOT EXISTS br_events (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
                 version INTEGER NOT NULL, data TEXT NOT NULL)""")
-            db.execute("""CREATE TABLE IF NOT EXISTS br_users (
+            identity = ", staff_number BIGINT GENERATED ALWAYS AS IDENTITY UNIQUE" if self.url else ""
+            db.execute(f"""CREATE TABLE IF NOT EXISTS br_users (
                 login TEXT PRIMARY KEY, uid TEXT UNIQUE NOT NULL,
-                staff TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, digest TEXT NOT NULL)""")
+                staff TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, digest TEXT NOT NULL{identity})""")
             db.execute("""CREATE TABLE IF NOT EXISTS br_profiles (
                 uid TEXT PRIMARY KEY REFERENCES br_users(uid), full_name TEXT NOT NULL,
                 country TEXT NOT NULL, thumbnail BYTEA,
@@ -111,6 +112,20 @@ class Store:
     def site_role(self, user):
         with self.connection() as db:
             return self._role(db, user["userId"])
+
+    @property
+    def staff_number_column(self):
+        return "staff_number" if self.url else "rowid"
+
+    def staff_ids(self, addresses):
+        addresses = tuple(set(addresses))
+        if not addresses:
+            return {}
+        placeholders = ",".join("?" for _ in addresses)
+        with self.connection() as db:
+            rows = self.sql(db, f"SELECT staff,{self.staff_number_column} FROM br_users WHERE staff IN ({placeholders})",
+                            addresses).fetchall()
+        return {address: f"S{number:04d}" for address, number in rows}
 
     def require_superadmin(self, db, user):
         if not user or self._role(db, user["userId"]) != "Superadmin":
@@ -206,9 +221,17 @@ class Store:
                 return
             if not self_entry and row[0] != version:
                 raise ValueError("Another result or entry was saved. Refresh the tournament and try again.")
-            if action["type"] == "staff" and action["role"] != "Remove":
+            if action["type"] == "staff":
                 staff = action["email"].strip().lower()
-                if self.url and not self.sql(db, "SELECT uid FROM br_users WHERE staff=?", (staff,)).fetchone():
+                short_id = re.fullmatch(r"s([0-9]{1,18})", staff)
+                if short_id:
+                    account = self.sql(db, f"SELECT staff FROM br_users WHERE {self.staff_number_column}=?",
+                                       (int(short_id[1]),)).fetchone()
+                    if not account:
+                        raise ValueError("No account has that staff assignment ID.")
+                    action = {**action, "email": account[0]}
+                elif self.url and action["role"] != "Remove" and not self.sql(
+                        db, "SELECT uid FROM br_users WHERE staff=?", (staff,)).fetchone():
                     raise ValueError("Use the assignment ID shown in the staff member’s account.")
             updated = engine("change", user, current, action)
             count = self.sql(db, "UPDATE br_events SET version=?,data=? WHERE id=? AND version=?",

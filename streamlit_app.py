@@ -72,6 +72,7 @@ DEMO = {
     name: {"userId": "demo-" + name, "email": name.lower() + "@boardroom.local", "name": name}
     for name in ("Mira", "Sam", "Imani", "Asha", "Mateo")
 }
+DEMO_STAFF_IDS = {person["email"]: f"S{i:04d}" for i, person in enumerate(DEMO.values(), 1)}
 
 
 @st.cache_resource(show_spinner=False)
@@ -127,7 +128,7 @@ def account(store, rehearsal):
         if st.session_state.pop("picture_saved", False):
             st.sidebar.success("Profile picture saved.")
         with st.sidebar.expander("Staff assignment ID"):
-            st.code(user["email"])
+            st.code(store.staff_ids([user["email"]])[user["email"]])
         if st.sidebar.button("Sign out"):
             del st.session_state.account_user
             st.rerun()
@@ -422,18 +423,24 @@ def event_screen(store, eid, user, demo):
         if arb and not finished and ev["format"] != "Swiss import" and (not last or last["state"] != "Draft"):
             if st.button("Switch to arbiter review" if ev["autoPair"] else "Enable automatic pairing", key=prefix+"-mode"):
                 change("mode", enabled=not ev["autoPair"])
+        addresses = [person["email"] for person in ev["staff"]] + [item["actor"] for item in ev["audit"]]
+        staff_ids = DEMO_STAFF_IDS if demo else store.staff_ids(addresses)
         if role == "Administrator":
             st.subheader("Event staff")
             for person in ev["staff"]:
-                st.text(person["email"] + " · " + person["role"])
+                st.text(staff_ids.get(person["email"], person["email"]) + " · " + person["role"])
             with st.form(prefix + "-staff"):
-                staff_id = st.text_input("Staff assignment ID")
+                staff_id = st.text_input("Staff assignment ID", placeholder="S0001")
                 assignment = st.selectbox("Event role", ["Organizer", "Arbiter", "Remove"])
                 if st.form_submit_button("Save staff assignment"):
+                    if demo:
+                        staff_id = next((address for address, code in DEMO_STAFF_IDS.items()
+                                         if code == staff_id.strip().upper()), staff_id)
                     change("staff", email=staff_id, role=assignment)
         if arb and ev["audit"]:
             with st.expander("Recent changes"):
-                st.table([{"When": a["at"], "Account": a["actor"], "Change": a["detail"]} for a in reversed(ev["audit"])])
+                st.table([{"When": a["at"], "Account": staff_ids.get(a["actor"], a["actor"]), "Change": a["detail"]}
+                          for a in reversed(ev["audit"])])
         if role == "Administrator":
             with st.expander("Delete tournament"):
                 st.warning("Deleting this tournament permanently removes its entries, pairings, scores and standings.")
@@ -465,7 +472,7 @@ def main():
             manage_users(store, user)
             return
     if demo and user:
-        st.sidebar.caption("Rehearsal staff ID: " + user["email"])
+        st.sidebar.caption("Rehearsal staff ID: " + DEMO_STAFF_IDS[user["email"]])
     event_screen(store, select_event(store, user, demo), user, demo)
 
 
