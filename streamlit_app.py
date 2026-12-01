@@ -224,14 +224,28 @@ def account_form(store, register):
                     st.rerun()
 
 
+def open_member_directory():
+    st.session_state.workspace = "User management"
+
+
 def manage_users(store, user):
-    page_heading("User management", "Assign tournament permissions to registered accounts.")
+    page_heading("User management", "View registered members and manage their tournament permissions.")
     rows = store.directory(user)
-    st.subheader("Registered users")
-    st.dataframe([{"Full name": name, "Country": country_label(country), "Gender": gender, "Username": login,
-                   "Site role": ROLE_NAMES.get(role, role)} for _, login, role, name, country, gender in rows],
-                 hide_index=True, use_container_width=True)
-    editable = {uid: (login, role) for uid, login, role, _, _, _ in rows if role != "Superadmin"}
+    st.subheader(f"Registered members ({len(rows)})")
+    query = st.text_input("Search members", placeholder="Full name, username or staff ID").strip().casefold()
+    members = []
+    for _, login, role, name, country, gender, number in rows:
+        staff_id = f"S{number:04d}"
+        if any(query in value.casefold() for value in (name or "", login, staff_id)):
+            members.append({"Full name": name, "Username": login, "Site role": ROLE_NAMES.get(role, role),
+                            "Staff ID": staff_id, "Country": country_label(country), "Gender": gender})
+    if members:
+        if query:
+            st.caption(f"Showing {len(members)} of {len(rows)} members")
+        st.dataframe(members, hide_index=True, use_container_width=True)
+    else:
+        st.info("No members match your search.")
+    editable = {uid: (login, role) for uid, login, role, *_ in rows if role != "Superadmin"}
     if not editable:
         st.info("New accounts will appear here after registration.")
         return
@@ -273,6 +287,8 @@ def select_event(store, user, demo):
             st.rerun()
         return current
     page_heading("Tournament desk", "CIE International Chess 2026")
+    if user and user.get("siteRole") == "Superadmin":
+        st.button("View registered members", on_click=open_member_directory)
     if "deleted_event" in st.session_state:
         st.success(f"Deleted tournament: {st.session_state.pop('deleted_event')}")
     can_create = user and (demo or user.get("siteRole") in ("Administrator","Superadmin"))
@@ -517,7 +533,7 @@ def main():
         st.info("Private rehearsal · Your changes last for this browser session. Configure DATABASE_URL for a shared tournament.")
     user = account(store, demo)
     if user and user.get("siteRole") == "Superadmin":
-        page = st.sidebar.radio("Workspace", ["Tournament desk", "User management"])
+        page = st.sidebar.radio("Workspace", ["Tournament desk", "User management"], key="workspace")
         if page == "User management":
             if "role_notice" in st.session_state:
                 st.success(st.session_state.pop("role_notice"))

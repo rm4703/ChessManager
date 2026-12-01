@@ -152,7 +152,8 @@ class Store:
     def directory(self, user):
         with self.connection() as db:
             self.require_superadmin(db, user)
-            return db.execute("""SELECT u.uid,u.login,COALESCE(r.role,'Player'),p.full_name,p.country,p.gender FROM br_users u
+            return db.execute(f"""SELECT u.uid,u.login,COALESCE(r.role,'Player'),p.full_name,p.country,p.gender,
+                u.{self.staff_number_column} FROM br_users u
                 LEFT JOIN br_profiles p ON p.uid=u.uid
                 LEFT JOIN br_roles r ON r.uid=u.uid ORDER BY u.login""").fetchall()
 
