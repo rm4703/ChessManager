@@ -114,6 +114,9 @@ def account(store, rehearsal):
     user = st.session_state.get("account_user")
     if user:
         user = {**user, "siteRole": store.site_role(user)}
+        if user["siteRole"] is None:
+            del st.session_state.account_user
+            st.rerun()
         photo = store.profile_photo(user)
         if photo:
             st.sidebar.image(photo, width=64)
@@ -243,6 +246,22 @@ def manage_users(store, user):
         store.assign_role(user, uid, role)
         st.session_state.role_notice = f"{login} now has the {ROLE_NAMES.get(role, role)} site role."
         st.rerun()
+    with st.expander("Delete accounts"):
+        selected = st.multiselect("Accounts to delete", list(editable), format_func=lambda uid: editable[uid][0])
+        if selected:
+            usernames = sorted(editable[uid][0] for uid in selected)
+            st.warning("This permanently removes the selected logins, profiles, photos and contact numbers. Tournament results are preserved.")
+            st.text(", ".join(usernames))
+            with st.form("delete-accounts-" + "-".join(sorted(selected))):
+                confirmation = st.text_input("Type the usernames exactly as shown above")
+                if st.form_submit_button("Permanently delete selected accounts"):
+                    try:
+                        store.delete_accounts(user, selected, confirmation)
+                    except ValueError as error:
+                        st.error(str(error))
+                    else:
+                        st.session_state.role_notice = f"Deleted {len(selected)} account(s)."
+                        st.rerun()
 
 
 def select_event(store, user, demo):
@@ -460,7 +479,8 @@ def event_screen(store, eid, user, demo):
         if role == "Administrator":
             st.subheader("Event staff")
             for person in ev["staff"]:
-                st.text(staff_ids.get(person["email"], person["email"]) + " · " + person["role"])
+                if person["email"] in staff_ids:
+                    st.text(staff_ids[person["email"]] + " · " + person["role"])
             with st.form(prefix + "-staff"):
                 staff_id = st.text_input("Staff assignment ID", placeholder="S0001")
                 assignment = st.selectbox("Event role", ["Organizer", "Arbiter", "Remove"])

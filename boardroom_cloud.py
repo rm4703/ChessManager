@@ -82,12 +82,13 @@ class Store:
             db.execute("""CREATE TABLE IF NOT EXISTS br_events (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
                 version INTEGER NOT NULL, data TEXT NOT NULL)""")
-            identity = ", staff_number BIGINT GENERATED ALWAYS AS IDENTITY UNIQUE" if self.url else ""
+            identity = ("staff_number BIGINT GENERATED ALWAYS AS IDENTITY UNIQUE, login TEXT PRIMARY KEY"
+                        if self.url else "staff_number INTEGER PRIMARY KEY AUTOINCREMENT, login TEXT NOT NULL UNIQUE")
             db.execute(f"""CREATE TABLE IF NOT EXISTS br_users (
-                login TEXT PRIMARY KEY, uid TEXT UNIQUE NOT NULL,
-                staff TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, digest TEXT NOT NULL{identity})""")
+                {identity}, uid TEXT UNIQUE NOT NULL,
+                staff TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, digest TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS br_profiles (
-                uid TEXT PRIMARY KEY REFERENCES br_users(uid), full_name TEXT NOT NULL,
+                uid TEXT PRIMARY KEY REFERENCES br_users(uid) ON DELETE CASCADE, full_name TEXT NOT NULL,
                 country TEXT NOT NULL, thumbnail BYTEA, mobile TEXT,
                 gender TEXT CHECK (gender IN ('Male','Female')))""")
             db.execute("""CREATE TABLE IF NOT EXISTS br_walkin_contacts (
@@ -96,7 +97,7 @@ class Store:
             db.execute("""CREATE TABLE IF NOT EXISTS br_attempts (
                 login TEXT PRIMARY KEY, expires BIGINT NOT NULL, attempts INTEGER NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS br_roles (
-                uid TEXT PRIMARY KEY REFERENCES br_users(uid),
+                uid TEXT PRIMARY KEY REFERENCES br_users(uid) ON DELETE CASCADE,
                 role TEXT NOT NULL CHECK (role IN ('Player','Organizer','Judge','Arbiter','Administrator','Superadmin')))""")
 
     @contextmanager
@@ -120,8 +121,11 @@ class Store:
             return db.execute("SELECT id,name,day FROM br_events ORDER BY day DESC,name,id").fetchall()
 
     def _role(self, db, uid):
-        row = self.sql(db, "SELECT role FROM br_roles WHERE uid=?", (uid,)).fetchone()
-        return row[0] if row else "Player"
+        row = self.sql(db, """SELECT COALESCE(r.role,'Player') FROM br_users u
+            LEFT JOIN br_roles r ON r.uid=u.uid WHERE u.uid=?""", (uid,)).fetchone()
+        if row:
+            return row[0]
+        return "Player" if self.memory is not None and uid.startswith("demo-") else None
 
     def site_role(self, user):
         with self.connection() as db:
@@ -152,6 +156,27 @@ class Store:
                 LEFT JOIN br_profiles p ON p.uid=u.uid
                 LEFT JOIN br_roles r ON r.uid=u.uid ORDER BY u.login""").fetchall()
 
+    def delete_accounts(self, user, uids, confirmation):
+        with self.connection() as db:
+            self.require_superadmin(db, user)
+            targets = tuple(set(uids))
+            if not targets or user["userId"] in targets:
+                raise ValueError("Select one or more accounts other than your own.")
+            marks = ",".join("?" for _ in targets)
+            query = f"SELECT uid,login FROM br_users WHERE uid IN ({marks}) ORDER BY uid"
+            if self.url:
+                query += " FOR UPDATE"
+            rows = self.sql(db, query, targets).fetchall()
+            if len(rows) != len(targets):
+                raise ValueError("The account list has changed. Review your selection.")
+            if confirmation.strip() != ", ".join(sorted(login for _, login in rows)):
+                raise ValueError("Enter the listed usernames exactly to confirm.")
+            deleted = self.sql(db, f"""DELETE FROM br_users WHERE uid IN ({marks}) AND NOT EXISTS
+                (SELECT 1 FROM br_roles r WHERE r.uid=br_users.uid AND r.role='Superadmin')""", targets)
+            if deleted.rowcount != len(targets):
+                raise ValueError("Superadmin accounts are protected.")
+            self.sql(db, f"DELETE FROM br_attempts WHERE login IN ({marks})", tuple(login for _, login in rows))
+
     def profile_photo(self, user):
         with self.connection() as db:
             row = self.sql(db, "SELECT thumbnail FROM br_profiles WHERE uid=?", (user["userId"],)).fetchone()
@@ -179,6 +204,8 @@ class Store:
             account = self.sql(db, "SELECT staff FROM br_users WHERE uid=?", (user["userId"],)).fetchone() if user else None
             if account:
                 user = {**user, "email": account[0], "siteRole": self._role(db, user["userId"])}
+            elif user and not (self.memory is not None and user["userId"].startswith("demo-")):
+                user = None
             view = engine("view", user, event)
             if not account or view["role"] not in ("Administrator", "Organizer", "Arbiter") or event["status"] == "Finished":
                 return view
@@ -247,8 +274,8 @@ class Store:
             row = self.sql(db, query, (event_id,)).fetchone()
             if not row:
                 raise ValueError("Tournament no longer exists.")
-            if (self._role(db, user["userId"]) not in ("Superadmin", "Administrator")
-                    and json.loads(row[2])["owner"] != user["userId"]):
+            role = self._role(db, user["userId"])
+            if not role or (role not in ("Superadmin", "Administrator") and json.loads(row[2])["owner"] != user["userId"]):
                 raise ValueError("Administrator access is required.")
             if confirmation != row[0]:
                 raise ValueError("Type the exact tournament name to confirm deletion.")
@@ -260,6 +287,8 @@ class Store:
         with self.connection() as db:
             if user:
                 user = {**user, "siteRole": self._role(db, user["userId"])}
+                if not user["siteRole"]:
+                    raise ValueError("This account is no longer active.")
             query = "SELECT version,data FROM br_events WHERE id=?"
             if self.url:
                 query += " FOR UPDATE"

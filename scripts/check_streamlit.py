@@ -12,6 +12,41 @@ from boardroom_cloud import Store, engine
 
 
 class TournamentFlow(unittest.TestCase):
+    def test_superadmin_account_deletion(self):
+        store = Store()
+        self.addCleanup(store.memory.close)
+        password = "private test password"
+        def register(login):
+            return store.account(login, password, True, full_name=login, country="LK", mobile="+12025550111")
+        root, protected, owner, player = [register(name) for name in ("root", "protected", "owner", "player")]
+        store.memory.executemany("INSERT INTO br_roles VALUES(?, 'Superadmin')", [(u["userId"],) for u in (root,protected)])
+        store.assign_role(root, owner["userId"], "Administrator")
+        eid = store.create(owner, dict(name="Open", venue="Club", date="2026-12-01", time="5+0", format="Round robin"))
+        store.change(eid, 1, player, {"type":"register","self":True,"name":"Player"})
+        event = store.read(eid)
+        targets = [owner["userId"], player["userId"]]
+        for actor, selection, confirmation in [(owner,targets,"owner, player"), (None,targets,"owner, player"),
+                                               (root,targets,"wrong"), (root,[root["userId"]],"root"),
+                                               (root,[player["userId"],protected["userId"]],"player, protected")]:
+            with self.assertRaises(ValueError):
+                store.delete_accounts(actor, selection, confirmation)
+        self.assertEqual(store.account("player", password, False), player)
+        original_code = store.staff_ids([player["email"]])[player["email"]]
+        store.delete_accounts(root, targets, "owner, player")
+        self.assertEqual(event, store.read(eid))
+        self.assertEqual(len(store.directory(root)), 2)
+        self.assertIsNone(store.site_role(owner))
+        self.assertEqual(store.event_view(eid, owner)["role"], "Spectator")
+        with self.assertRaises(ValueError):
+            store.account("player", password, False)
+        with self.assertRaises(ValueError):
+            store.change(eid, event["version"], owner, {"type":"attendance","player":1})
+        with self.assertRaises(ValueError):
+            store.delete_event(eid, event["version"], owner, "Open")
+        self.assertEqual(store.memory.execute("SELECT COUNT(*) FROM br_profiles WHERE uid IN (?,?)", targets).fetchone()[0], 0)
+        replacement = register("player")
+        self.assertNotEqual(original_code, store.staff_ids([replacement["email"]])[replacement["email"]])
+
     def test_checkin_calls(self):
         store = Store()
         self.addCleanup(store.memory.close)
