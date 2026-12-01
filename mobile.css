@@ -1,0 +1,60 @@
+@media (max-width: 700px) {
+  [data-testid="stMainBlockContainer"] {
+    padding: 4.25rem clamp(.75rem, 4vw, 1.5rem) 3rem;
+  }
+  [data-testid="stSidebar"] {
+    max-width: calc(100vw - 2.75rem);
+  }
+  [data-testid="stForm"] {
+    padding: .85rem;
+  }
+  [data-testid="stDialog"] [role="dialog"] {
+    box-sizing: border-box;
+    width: calc(100% - 1rem);
+    max-width: 32rem;
+    max-height: calc(100dvh - 1rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .stApp :is(input, textarea, [role="combobox"]),
+  [role="dialog"] :is(input, textarea, [role="combobox"]) {
+    font-size: 16px;
+  }
+  :is(.stButton, .stFormSubmitButton, .stDownloadButton, .stFileUploader) button,
+  [data-baseweb="select"] > div,
+  [data-testid="stExpander"] summary {
+    min-height: 44px;
+  }
+  [data-testid="stTabs"] [role="tablist"] {
+    gap: 0;
+    overflow-x: auto;
+  }
+  [data-testid="stTabs"] [role="tab"] {
+    flex: 1 0 auto;
+    min-height: 44px;
+    padding-inline: .4rem;
+  }
+  .st-key-event_summary [data-testid="stHorizontalBlock"] {
+    display: grid;
+    grid-template-columns: 1.25fr 1fr 1fr;
+    gap: .5rem;
+  }
+  .st-key-event_summary [data-testid="stColumn"] {
+    width: 100%;
+    min-width: 0;
+  }
+  .st-key-event_summary [data-testid="stMetricValue"] {
+    font-size: clamp(1rem, 4.6vw, 1.5rem);
+    white-space: normal;
+  }
+  [data-testid="stTable"] {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  [data-testid="stTable"] :is(th, td) {
+    padding: .45rem .35rem;
+    font-size: .875rem;
+    overflow-wrap: anywhere;
+  }
+  [data-testid="stCodeBlock"] pre {white-space: pre-wrap; overflow-wrap: anywhere;}
+}

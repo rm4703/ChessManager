@@ -12,7 +12,8 @@ from streamlit.errors import StreamlitSecretNotFoundError
 
 from boardroom_cloud import ASSIGNABLE_ROLES, COUNTRIES, GENDERS, PHOTO_LIMIT_MB, Store, engine
 
-st.set_page_config(page_title="Boardroom Chess", page_icon="🏆", layout="centered")
+st.set_page_config(page_title="Boardroom Chess", page_icon=str(Path(__file__).with_name("public") / "cie-tab-icon.png"),
+                   layout="centered")
 
 FORMATS = ["Round robin", "Club Swiss", "Swiss import"]
 ROLE_DESCRIPTIONS = {
@@ -108,16 +109,19 @@ def account(store, rehearsal):
     user = st.session_state.get("account_user")
     if user:
         user = {**user, "siteRole": store.site_role(user)}
-        if user.get("hasPhoto"):
-            photo = store.profile_photo(user)
-            if photo:
-                st.sidebar.image(photo, width=64)
+        photo = store.profile_photo(user)
+        if photo:
+            st.sidebar.image(photo, width=64)
         st.sidebar.text(user.get("fullName") or user["name"])
         if user.get("country"):
             flag_styles()
             with st.sidebar.container(key="profile_country"):
                 st.caption(country_label(user["country"]))
         st.sidebar.caption(ROLE_NAMES.get(user["siteRole"], user["siteRole"]))
+        if st.sidebar.button("Change profile picture" if photo else "Add profile picture"):
+            edit_profile_picture(store)
+        if st.session_state.pop("picture_saved", False):
+            st.sidebar.success("Profile picture saved.")
         with st.sidebar.expander("Staff assignment ID"):
             st.code(user["email"])
         if st.sidebar.button("Sign out"):
@@ -129,6 +133,27 @@ def account(store, rehearsal):
     if st.sidebar.button("Create account", key="sidebar-signup", use_container_width=True):
         account_form(store, True)
     return None
+
+
+def picture_uploader(label):
+    return st.file_uploader(label, type=["jpg", "jpeg", "png", "webp"], max_upload_size=PHOTO_LIMIT_MB,
+                            help="Your photo will be cropped to a 128 × 128 pixel thumbnail.")
+
+
+@st.dialog("Profile picture")
+def edit_profile_picture(store):
+    with st.form("edit-profile-picture"):
+        upload = picture_uploader("Choose a picture")
+        if st.form_submit_button("Save picture", type="primary"):
+            user = st.session_state.get("account_user")
+            try:
+                store.save_profile_photo(user, upload.getvalue() if upload is not None else None)
+            except ValueError as error:
+                st.error(str(error))
+            else:
+                st.session_state.account_user = {**user, "hasPhoto": True}
+                st.session_state.picture_saved = True
+                st.rerun()
 
 
 @st.dialog("Player account")
@@ -149,9 +174,7 @@ def account_form(store, register):
         if register:
             confirmation = st.text_input("Confirm password", type="password", autocomplete="new-password")
             st.caption("Use a 3–32 character username and a password of at least 12 characters.")
-            photo = st.file_uploader("Profile picture (optional)", type=["jpg", "jpeg", "png", "webp"],
-                                     max_upload_size=PHOTO_LIMIT_MB,
-                                     help="Your photo will be cropped to a 128 × 128 pixel thumbnail.")
+            photo = picture_uploader("Profile picture (optional)")
         if st.form_submit_button(mode, type="primary", use_container_width=True):
             if register and not confirmation:
                 st.error("Enter your password again to confirm it.")
@@ -260,7 +283,8 @@ def event_screen(store, eid, user, demo):
 
     page_heading(ev["name"], f"{ev['venue']} · {ev['date']}")
     st.caption(f"{ev['format']} · {ev['time']} · {role} view")
-    summary = st.columns(3)
+    with st.container(key="event_summary"):
+        summary = st.columns(3)
     summary[0].metric("Event status", ev["status"])
     summary[1].metric("Registered players", len(players))
     summary[2].metric("Current round", last["n"] if last else "—")
@@ -424,6 +448,7 @@ def event_screen(store, eid, user, demo):
 
 
 def main():
+    st.html(Path(__file__).with_name("mobile.css"))
     store, demo = storage()
     if demo:
         st.info("Private rehearsal · Your changes last for this browser session. Configure DATABASE_URL for a shared tournament.")

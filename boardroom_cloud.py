@@ -124,6 +124,21 @@ class Store:
             row = self.sql(db, "SELECT thumbnail FROM br_profiles WHERE uid=?", (user["userId"],)).fetchone()
             return bytes(row[0]) if row and row[0] else None
 
+    def save_profile_photo(self, user, data):
+        if not user:
+            raise ValueError("Sign in to update your profile picture.")
+        thumbnail = profile_thumbnail(data)
+        if thumbnail is None:
+            raise ValueError("Choose a picture to upload.")
+        with self.connection() as db:
+            # Older accounts can have no profile. Leave unknown details blank.
+            saved = self.sql(db, """INSERT INTO br_profiles(uid,full_name,country,thumbnail)
+                SELECT uid,'','',? FROM br_users WHERE uid=?
+                ON CONFLICT(uid) DO UPDATE SET thumbnail=excluded.thumbnail""",
+                (thumbnail, user["userId"]))
+            if saved.rowcount != 1:
+                raise ValueError("Sign in again to update your profile picture.")
+
     def assign_role(self, user, uid, role):
         with self.connection() as db:
             self.require_superadmin(db, user)
@@ -239,7 +254,7 @@ class Store:
                 if not record or not hmac.compare_digest(digest, record[3]):
                     raise ValueError("Username or password did not match.")
                 uid, staff = record[:2]
-                profile = self.sql(db, """SELECT full_name,country,thumbnail IS NOT NULL,gender
+                profile = self.sql(db, """SELECT full_name,NULLIF(country,''),thumbnail IS NOT NULL,gender
                     FROM br_profiles WHERE uid=?""", (uid,)).fetchone()
                 full_name, country, has_photo, gender = profile or ("", None, False, None)
             self.sql(db, "DELETE FROM br_attempts WHERE login=?", (login,))

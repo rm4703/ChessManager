@@ -12,6 +12,35 @@ from boardroom_cloud import Store, engine
 
 
 class TournamentFlow(unittest.TestCase):
+    def test_upload_and_replace_profile_photo(self):
+        store = Store()
+        self.addCleanup(store.memory.close)
+        password = "private test password"
+        user = store.account("asha", password, True, full_name="Asha Silva", country="LK", gender="Female")
+        other = store.account("mateo", password, True, full_name="Mateo", country="IT")
+        for color in ("red", "blue"):
+            upload = io.BytesIO()
+            Image.new("RGB", (400, 240), color).save(upload, "PNG")
+            store.save_profile_photo(user, upload.getvalue())
+            with Image.open(io.BytesIO(store.profile_photo(user))) as thumb:
+                self.assertEqual((thumb.format, thumb.size), ("JPEG", (128, 128)))
+                r, _, b = thumb.getpixel((64, 64))
+                self.assertEqual(r > b, color == "red")
+        current = store.profile_photo(user)
+        for invalid in (None, b"invalid"):
+            with self.assertRaises(ValueError):
+                store.save_profile_photo(user, invalid)
+            self.assertEqual(current, store.profile_photo(user))
+        self.assertEqual(store.account("asha", password, False), {**user, "hasPhoto": True})
+        self.assertIsNone(store.profile_photo(other))
+        store.memory.execute("DELETE FROM br_profiles WHERE uid=?", (other["userId"],))
+        store.save_profile_photo(other, upload.getvalue())
+        legacy = store.account("mateo", password, False)
+        self.assertEqual((legacy["hasPhoto"], legacy["country"], legacy["fullName"]), (True, None, ""))
+        for missing in (None, {"userId": "unknown"}):
+            with self.assertRaises(ValueError):
+                store.save_profile_photo(missing, upload.getvalue())
+
     def test_delete_tournament(self):
         store = Store()
         self.addCleanup(store.memory.close)
