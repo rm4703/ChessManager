@@ -12,12 +12,42 @@ from boardroom_cloud import Store, engine
 
 
 class TournamentFlow(unittest.TestCase):
+    def test_checkin_calls(self):
+        store = Store()
+        self.addCleanup(store.memory.close)
+        def signup(login, number):
+            return store.account(login, "private test password", True, full_name=login, country="LK", mobile=number)
+        for invalid in ("", "call me", "+00", "+1 202 555 0111 ext 9"):
+            with self.assertRaises(ValueError):
+                signup("player", invalid)
+        owner = signup("owner", "+1 202 555 0100")
+        player = signup("player", "001 (202) 555-0111")
+        desk = signup("desk", "+12025550112")
+        eid = store.create(owner, dict(name="Open", venue="Club", date="2026-12-01", time="5+0", format="Round robin"))
+        def change(actor, **action):
+            store.change(eid, store.read(eid)["version"], actor, action)
+        change(owner, type="staff", email=desk["email"], role="Organizer")
+        change(player, type="register", name="Player", **{"self":True})
+        change(desk, type="register", name="Walk-in", mobile="+1 202 555 0113")
+        contacts = [(1,"Player","+12025550111"), (2,"Walk-in","+12025550113")]
+        for official in (owner, desk):
+            self.assertEqual(store.event_view(eid, official)["checkinContacts"], contacts)
+        for viewer in (None, player, {**player,"email":desk["email"],"siteRole":"Administrator"}):
+            self.assertNotIn("checkinContacts", store.event_view(eid, viewer))
+        self.assertNotIn("+1202555", str(store.read(eid)))
+        store.save_mobile(player, "+1 202 555 0114")
+        self.assertEqual(store.event_view(eid, desk)["checkinContacts"][0][2], "+12025550114")
+        change(player, type="attendance", player=1)
+        self.assertEqual(store.event_view(eid, desk)["checkinContacts"], contacts[1:])
+        store.delete_event(eid, store.read(eid)["version"], owner, "Open")
+        self.assertEqual(store.memory.execute("SELECT COUNT(*) FROM br_walkin_contacts").fetchone()[0], 0)
+
     def test_upload_and_replace_profile_photo(self):
         store = Store()
         self.addCleanup(store.memory.close)
         password = "private test password"
-        user = store.account("asha", password, True, full_name="Asha Silva", country="LK", gender="Female")
-        other = store.account("mateo", password, True, full_name="Mateo", country="IT")
+        user = store.account("asha", password, True, mobile="+12025550111", full_name="Asha Silva", country="LK", gender="Female")
+        other = store.account("mateo", password, True, mobile="+12025550111", full_name="Mateo", country="IT")
         for color in ("red", "blue"):
             upload = io.BytesIO()
             Image.new("RGB", (400, 240), color).save(upload, "PNG")
@@ -44,7 +74,7 @@ class TournamentFlow(unittest.TestCase):
     def test_delete_tournament(self):
         store = Store()
         self.addCleanup(store.memory.close)
-        owner, player, admin = [store.account(n, "private test password", True, full_name=n, country="LK")
+        owner, player, admin = [store.account(n, "private test password", True, mobile="+12025550111", full_name=n, country="LK")
                                 for n in ("owner", "player", "admin")]
         store.memory.execute("INSERT INTO br_roles VALUES(?, 'Administrator')", (admin["userId"],))
         details = dict(name="Club Open", venue="Club", date="2026-12-01", time="10+5", format="Round robin")
@@ -65,7 +95,7 @@ class TournamentFlow(unittest.TestCase):
         self.addCleanup(store.memory.close)
         password = "private test password"
         def signup(name, country, photo=None, gender=None):
-            return store.account("arya", password, True, full_name=name, country=country, photo=photo, gender=gender)
+            return store.account("arya", password, True, mobile="+12025550111", full_name=name, country=country, photo=photo, gender=gender)
         with self.assertRaises(ValueError):
             signup("Arya Silva", "LK", gender="invalid")
         for name, country, photo in [(" ", "LK", None), ("Arya Silva", "", None),
@@ -83,7 +113,7 @@ class TournamentFlow(unittest.TestCase):
         with self.assertRaises(ValueError):
             signup("Someone Else", "US")
         self.assertEqual(user, store.account("arya", password, False))
-        no_photo = store.account("marie", password, True, full_name="Marie Roy", country="CA")
+        no_photo = store.account("marie", password, True, mobile="+12025550111", full_name="Marie Roy", country="CA")
         self.assertIsNone(store.profile_photo(no_photo))
         self.assertIsNone(store.account("marie", password, False)["gender"])
         # Pre-existing logins and provisioned staff can have no profile row.
@@ -97,7 +127,7 @@ class TournamentFlow(unittest.TestCase):
         password = "private test password"
         with self.assertRaises(ValueError):
             store.account("SuperAdmin", password, True)
-        root, owner, player = [store.account(name, password, True, full_name=name, country="LK")
+        root, owner, player = [store.account(name, password, True, mobile="+12025550111", full_name=name, country="LK")
                                for name in ("root_test","owner","player")]
         store.memory.execute("INSERT INTO br_roles VALUES(?, 'Superadmin')", (root["userId"],))
         eid = store.create(owner, dict(name="Open", venue="Club", date="2026-12-01",
@@ -135,7 +165,7 @@ class TournamentFlow(unittest.TestCase):
         self.addCleanup(store.memory.close)
         password = "private test password"
         admin, arbiter, *players = [
-            store.account(name, password, True, full_name=name, country="LK")
+            store.account(name, password, True, mobile="+12025550111", full_name=name, country="LK")
             for name in ("admin", "arbiter", "player_a", "player_b", "player_c", "player_d")
         ]
         self.assertEqual(admin, store.account("ADMIN", password, False))

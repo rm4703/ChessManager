@@ -10,7 +10,7 @@ from pathlib import Path
 import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
-from boardroom_cloud import ASSIGNABLE_ROLES, COUNTRIES, GENDERS, PHOTO_LIMIT_MB, Store, engine
+from boardroom_cloud import ASSIGNABLE_ROLES, COUNTRIES, GENDERS, PHOTO_LIMIT_MB, Store
 
 st.set_page_config(page_title="Boardroom Chess", page_icon=str(Path(__file__).with_name("public") / "cie-tab-icon.png"),
                    layout="centered")
@@ -127,6 +127,10 @@ def account(store, rehearsal):
             edit_profile_picture(store)
         if st.session_state.pop("picture_saved", False):
             st.sidebar.success("Profile picture saved.")
+        if st.sidebar.button("Edit mobile number"):
+            edit_mobile(store, user)
+        if st.session_state.pop("mobile_saved", False):
+            st.sidebar.success("Mobile number saved.")
         with st.sidebar.expander("Staff assignment ID"):
             st.code(store.staff_ids([user["email"]])[user["email"]])
         if st.sidebar.button("Sign out"):
@@ -143,6 +147,25 @@ def account(store, rehearsal):
 def picture_uploader(label):
     return st.file_uploader(label, type=["jpg", "jpeg", "png", "webp"], max_upload_size=PHOTO_LIMIT_MB,
                             help="Your photo will be cropped to a 128 × 128 pixel thumbnail.")
+
+
+def mobile_input(value="", label="Mobile number"):
+    return st.text_input(label, value=value, placeholder="+86 138 0000 0000", autocomplete="tel", max_chars=35,
+                         help="Include the country calling code. Tournament staff can call about a missed check-in.")
+
+
+@st.dialog("Edit mobile number")
+def edit_mobile(store, user):
+    with st.form("edit-mobile"):
+        number = mobile_input(store.own_mobile(user))
+        if st.form_submit_button("Save mobile number", type="primary"):
+            try:
+                store.save_mobile(user, number)
+            except ValueError as error:
+                st.error(str(error))
+            else:
+                st.session_state.mobile_saved = True
+                st.rerun()
 
 
 @st.dialog("Profile picture")
@@ -172,6 +195,8 @@ def account_form(store, register):
             full_name = st.text_input("Full name", max_chars=70, autocomplete="name")
             country = st.selectbox("Country", list(COUNTRIES), format_func=country_label,
                                    index=None, placeholder="Select your country", key="registration_country")
+            mobile = mobile_input()
+            st.caption("Tournament staff can use this number to call you if you miss check-in.")
             gender = st.radio("Gender (optional)", GENDERS, index=None, horizontal=True)
         name = st.text_input("Username", autocomplete="username")
         password = st.text_input("Password", type="password",
@@ -187,7 +212,7 @@ def account_form(store, register):
                 st.error("Passwords do not match. Re-enter the confirmation.")
             else:
                 try:
-                    profile = dict(full_name=full_name, country=country, gender=gender,
+                    profile = dict(full_name=full_name, country=country, gender=gender, mobile=mobile,
                                    photo=photo.getvalue() if photo is not None else None) if register else {}
                     st.session_state.account_user = store.account(name, password, register, **profile)
                 except ValueError as error:
@@ -269,7 +294,7 @@ def select_event(store, user, demo):
 
 
 def event_screen(store, eid, user, demo):
-    ev = engine("view", user, store.read(eid))
+    ev = store.event_view(eid, user)
     role = ev["role"]
     arb = role in ("Arbiter", "Administrator")
     org = role in ("Organizer", "Administrator")
@@ -302,9 +327,10 @@ def event_screen(store, eid, user, demo):
         with st.expander("Register to play", expanded=not (arb or org)):
             with st.form(prefix + "-join"):
                 player_name = st.text_input("Player name", value=user.get("fullName") or user["name"])
+                contact = {} if demo else {"mobile": mobile_input(store.own_mobile(user))}
                 ready = st.checkbox("I am at the venue and ready to play")
                 if st.form_submit_button("Register"):
-                    change("register", **{"self": True, "name": player_name, "checkIn": ready})
+                    change("register", **{"self": True, "name": player_name, "checkIn": ready, **contact})
     elif pre and not user:
         if demo:
             st.info("Choose a player in the rehearsal sidebar to register.")
@@ -389,11 +415,17 @@ def event_screen(store, eid, user, demo):
         if players:
             st.table([{"ID": p["id"], "Name": p["name"], "Attendance": "Withdrawn" if p["withdrawn"]
                       else "Checked in" if p["checked"] else "Registered"} for p in players])
+        if ev.get("checkinContacts"):
+            with st.expander(f"Check-in calls ({len(ev['checkinContacts'])})"):
+                for pid, name, number in ev["checkinContacts"]:
+                    contact = f'<a href="tel:{escape(number, quote=True)}">{escape(number)}</a>' if number else "No number on file"
+                    st.html(f'<p>#{pid} · {escape(name)} &nbsp; {contact}</p>')
         if org and pre:
             with st.form(prefix + "-walkin"):
                 name = st.text_input("Walk-in player name")
+                walkin_mobile = mobile_input(label="Walk-in mobile number (optional)") if not demo else None
                 if st.form_submit_button("Add player"):
-                    change("register", name=name, **{"self": False})
+                    change("register", name=name, mobile=walkin_mobile, **{"self": False})
         between = not finished and ev["format"] != "Round robin" and last and last["state"] == "Closed"
         editable = [p for p in players if (org or arb or p["id"] == mine) and (pre or between and p["checked"])]
         if editable:

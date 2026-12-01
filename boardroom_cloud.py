@@ -57,12 +57,23 @@ def profile_thumbnail(data):
         raise ValueError("Choose a readable JPG, PNG or WebP photo.") from error
 
 
+def mobile_number(value):
+    number = re.sub(r"[ ().-]", "", (value or "").strip())
+    if number.startswith("00"):
+        number = "+" + number[2:]
+    if not re.fullmatch(r"\+[1-9][0-9]{6,14}", number):
+        raise ValueError("Enter your mobile number with its country calling code, for example +86 138 0000 0000.")
+    return number
+
+
 class Store:
     """One private rehearsal connection or a fresh PostgreSQL connection per transaction."""
 
     def __init__(self, url=None, *, initialize=True):
         self.url = url
         self.memory = None if url else sqlite3.connect(":memory:", check_same_thread=False)
+        if self.memory is not None:
+            self.memory.execute("PRAGMA foreign_keys=ON")
         if initialize:
             self.ensure_schema()
 
@@ -77,8 +88,11 @@ class Store:
                 staff TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, digest TEXT NOT NULL{identity})""")
             db.execute("""CREATE TABLE IF NOT EXISTS br_profiles (
                 uid TEXT PRIMARY KEY REFERENCES br_users(uid), full_name TEXT NOT NULL,
-                country TEXT NOT NULL, thumbnail BYTEA,
+                country TEXT NOT NULL, thumbnail BYTEA, mobile TEXT,
                 gender TEXT CHECK (gender IN ('Male','Female')))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS br_walkin_contacts (
+                event_id TEXT REFERENCES br_events(id) ON DELETE CASCADE,
+                player_id INTEGER NOT NULL, mobile TEXT NOT NULL, PRIMARY KEY(event_id,player_id))""")
             db.execute("""CREATE TABLE IF NOT EXISTS br_attempts (
                 login TEXT PRIMARY KEY, expires BIGINT NOT NULL, attempts INTEGER NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS br_roles (
@@ -142,6 +156,43 @@ class Store:
         with self.connection() as db:
             row = self.sql(db, "SELECT thumbnail FROM br_profiles WHERE uid=?", (user["userId"],)).fetchone()
             return bytes(row[0]) if row and row[0] else None
+
+    def own_mobile(self, user):
+        with self.connection() as db:
+            row = self.sql(db, "SELECT mobile FROM br_profiles WHERE uid=?", (user["userId"],)).fetchone()
+            return row[0] or "" if row else ""
+
+    def _save_mobile(self, db, uid, number):
+        saved = self.sql(db, """INSERT INTO br_profiles(uid,full_name,country,mobile)
+            SELECT uid,'','',? FROM br_users WHERE uid=?
+            ON CONFLICT(uid) DO UPDATE SET mobile=excluded.mobile""", (mobile_number(number), uid))
+        if saved.rowcount != 1:
+            raise ValueError("Sign in again to save your mobile number.")
+
+    def save_mobile(self, user, number):
+        with self.connection() as db:
+            self._save_mobile(db, user["userId"], number)
+
+    def event_view(self, event_id, user):
+        event = self.read(event_id)
+        with self.connection() as db:
+            account = self.sql(db, "SELECT staff FROM br_users WHERE uid=?", (user["userId"],)).fetchone() if user else None
+            if account:
+                user = {**user, "email": account[0], "siteRole": self._role(db, user["userId"])}
+            view = engine("view", user, event)
+            if not account or view["role"] not in ("Administrator", "Organizer", "Arbiter") or event["status"] == "Finished":
+                return view
+            pending = [p for p in event["players"] if not p["checked"] and not p["withdrawn"]]
+            uids = [p["uid"] for p in pending if p.get("uid")]
+            phones = {}
+            if uids:
+                marks = ",".join("?" for _ in uids)
+                phones = dict(self.sql(db, f"SELECT uid,mobile FROM br_profiles WHERE uid IN ({marks})", uids).fetchall())
+            walkins = dict(self.sql(db, "SELECT player_id,mobile FROM br_walkin_contacts WHERE event_id=?",
+                                   (event_id,)).fetchall()) if any(not p.get("uid") for p in pending) else {}
+            view["checkinContacts"] = [(p["id"], p["name"], phones.get(p["uid"]) if p.get("uid") else walkins.get(p["id"]))
+                                       for p in pending]
+            return view
 
     def save_profile_photo(self, user, data):
         if not user:
@@ -233,13 +284,26 @@ class Store:
                 elif self.url and action["role"] != "Remove" and not self.sql(
                         db, "SELECT uid FROM br_users WHERE staff=?", (staff,)).fetchone():
                     raise ValueError("Use the assignment ID shown in the staff member’s account.")
+            number = None
+            if action["type"] == "register":
+                action = dict(action)
+                number = action.pop("mobile", None)
             updated = engine("change", user, current, action)
+            if self_entry and not (self.memory is not None and user["userId"].startswith("demo-")):
+                if number is not None:
+                    self._save_mobile(db, user["userId"], number)
+                elif not self.sql(db, "SELECT uid FROM br_profiles WHERE uid=? AND mobile IS NOT NULL",
+                                  (user["userId"],)).fetchone():
+                    raise ValueError("Enter a mobile number to register for this tournament.")
+            elif action["type"] == "register" and number:
+                self.sql(db, "INSERT INTO br_walkin_contacts(event_id,player_id,mobile) VALUES(?,?,?)",
+                         (event_id, updated["players"][-1]["id"], mobile_number(number)))
             count = self.sql(db, "UPDATE br_events SET version=?,data=? WHERE id=? AND version=?",
                              (updated["version"], json.dumps(updated), event_id, row[0])).rowcount
             if count != 1:
                 raise ValueError("The event changed. Refresh and try again.")
 
-    def account(self, login, password, register, *, full_name="", country=None, photo=None, gender=None):
+    def account(self, login, password, register, *, full_name="", country=None, photo=None, gender=None, mobile=None):
         login = login.strip().lower()
         if register and login == "superadmin":
             raise ValueError("That username is reserved.")
@@ -253,6 +317,7 @@ class Store:
                 raise ValueError("Select your country.")
             if gender is not None and gender not in GENDERS:
                 raise ValueError("Choose a listed gender or leave the field blank.")
+            mobile = mobile_number(mobile)
         now = int(time.time())
         with self.connection() as db:
             row = self.sql(db, """INSERT INTO br_attempts(login,expires,attempts) VALUES(?,?,1)
@@ -274,8 +339,8 @@ class Store:
                     VALUES(?,?,?,?,?) ON CONFLICT(login) DO NOTHING""", (login, uid, staff, salt, digest))
                 if created.rowcount == 0:
                     raise ValueError("That username is already taken.")
-                self.sql(db, "INSERT INTO br_profiles(uid,full_name,country,thumbnail,gender) VALUES(?,?,?,?,?)",
-                         (uid, full_name, country, thumbnail, gender))
+                self.sql(db, "INSERT INTO br_profiles(uid,full_name,country,thumbnail,gender,mobile) VALUES(?,?,?,?,?,?)",
+                         (uid, full_name, country, thumbnail, gender, mobile))
                 has_photo = thumbnail is not None
             else:
                 if not record or not hmac.compare_digest(digest, record[3]):
