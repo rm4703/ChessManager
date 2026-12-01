@@ -60,9 +60,13 @@ def profile_thumbnail(data):
 class Store:
     """One private rehearsal connection or a fresh PostgreSQL connection per transaction."""
 
-    def __init__(self, url=None):
+    def __init__(self, url=None, *, initialize=True):
         self.url = url
         self.memory = None if url else sqlite3.connect(":memory:", check_same_thread=False)
+        if initialize:
+            self.ensure_schema()
+
+    def ensure_schema(self):
         with self.connection() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS br_events (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,

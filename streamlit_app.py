@@ -75,8 +75,10 @@ DEMO = {
 
 
 @st.cache_resource(show_spinner=False)
-def live_store(_url, config_key):
-    return Store(_url)
+def initialize_live_schema(_store, config_key):
+    # Cache the schema check, not an instance of a class that may change on deploy.
+    _store.ensure_schema()
+    return True
 
 
 def storage():
@@ -86,7 +88,9 @@ def storage():
         url = os.environ.get("DATABASE_URL")
     if url:
         import hashlib
-        return live_store(url, hashlib.sha256(url.encode()).hexdigest()), False
+        store = Store(url, initialize=False)
+        initialize_live_schema(store, hashlib.sha256(url.encode()).hexdigest())
+        return store, False
     if "rehearsal" not in st.session_state:
         store = Store()
         admin = DEMO["Mira"]

@@ -161,6 +161,26 @@ class TournamentFlow(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("streamlit"), "Streamlit dependency is unavailable")
 class RehearsalScreen(unittest.TestCase):
+    def test_live_rerun_gets_current_store(self):
+        from unittest.mock import Mock, patch
+        from streamlit.testing.v1 import AppTest
+
+        old_store = Mock(spec=["list_events", "ensure_schema"])
+        old_store.list_events.return_value = []
+        current_store = Mock(spec=Store)
+        current_store.list_events.return_value = []
+        with patch("streamlit.secrets", {"DATABASE_URL": "test-photo-hot-reload"}):
+            app = AppTest.from_file(str(ROOT / "streamlit_app.py"))
+            with patch("boardroom_cloud.Store", return_value=old_store):
+                app.run(timeout=30)
+            self.assertFalse(list(app.exception))
+            with patch("boardroom_cloud.Store", return_value=current_store):
+                app.run(timeout=30)
+            self.assertFalse(list(app.exception))
+        old_store.ensure_schema.assert_called_once()
+        current_store.ensure_schema.assert_not_called()
+        current_store.list_events.assert_called_once()
+
     def test_open_rehearsal(self):
         from unittest.mock import patch
         from streamlit.testing.v1 import AppTest
